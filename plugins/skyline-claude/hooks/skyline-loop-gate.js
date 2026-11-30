@@ -187,7 +187,7 @@ const NOT_EMITTED_LINE =
 const DEVIATIONS_NONE_LINE =
   /^(?:[ \t│├└─┬┌┐┘┤┴┼•·*_+>#|-]|\d+[.)])*deviations?(?:[ \t]+from[ \t]+(?:(?:this|the)[ \t]+)?(?:feature-loop-)?skill)?[*_]*[ \t]*(?:\r?\n[ \t]*){0,3}[:=—–|-][ \t]*(?:\r?\n[ \t]*){0,3}[*_\x60"'“”‘’]*[ \t]*(?:\r?\n[ \t]*){0,3}none[ \t]*\.?[ \t]*[*_\x60"'“”‘’]*[ \t]*\.?[ \t]*\|?[ \t]*\r?$/im;
 
-// FINAL's "slices shipped + commit ids" field (feature-loop-skill/SKILL.md
+// FINAL's "slices shipped + commit ids" field (binary-skyline skills/feature-loop-skill/SKILL.md
 // FINAL:51): a bare "slices...shipped" mention. NOT coupled to a
 // same-line hex token: a commit id is often stated once elsewhere in the
 // FINAL (e.g. "see commit above") and a same-line hex requirement both
@@ -453,7 +453,9 @@ function forEachAssistantMessage(text, fn) {
 }
 
 // Real invocation only: a Skill tool_use call whose input names
-// feature-loop-skill (bare or namespaced, e.g. "skyline-claude:feature-loop-skill").
+// feature-loop-skill: bare, or namespaced `<server>:feature-loop-skill`. Since
+// 1.5.41 the skill is MCP-served, so the live form through this plugin is
+// "plugin_skyline-claude_skyline:feature-loop-skill" (pinned by a test).
 // Deliberately NOT a substring match on the raw transcript text: the ambient
 // available-skills listing names every INSTALLED skill, including
 // feature-loop-skill, in EVERY session on a box with this plugin present —
@@ -607,7 +609,7 @@ function isCommitCall(toolName, toolInput) {
 // skillInvoked() above — scan assistant tool_use blocks for a
 // commit-shaped call, never a raw substring test over the whole
 // transcript. A skill's own auto-injected instructional body (delivered
-// as plain assistant-turn TEXT, e.g. feature-loop-skill/SKILL.md's
+// as plain assistant-turn TEXT, e.g. binary-skyline skills/feature-loop-skill/SKILL.md's
 // literal "...git_commit green slice") must never stand in for an actual
 // commit (Finding 1, review bounce todo 69 c245).
 function commitActivityInTranscript(text) {

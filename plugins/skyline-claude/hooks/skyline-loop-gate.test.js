@@ -412,6 +412,52 @@ test("commit mode: stays silent when feature-loop-skill was never invoked (ambie
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
+// --- MCP-served skill names (skylence-plugins#67) ---------------------------
+// Since 1.5.41 the loop skills are served by the skyline MCP server, so Claude
+// Code names them `<server>:<skill>`; through this plugin the server is
+// `plugin_skyline-claude_skyline`. The detector must accept that exact name.
+const MCP_FEATURE = "plugin_skyline-claude_skyline:feature-loop-skill";
+const MCP_DEBUG = "plugin_skyline-claude_skyline:debug-loop-skill";
+
+test("MCP-served name: commit mode fires the ADVISOR GATE reminder for plugin_skyline-claude_skyline:feature-loop-skill", () => {
+  const tmp = freshTmp();
+  const t = writeTranscript(tmp, [assistantSkillInvoke(MCP_FEATURE)]);
+  const { code, out } = runCommit(t, uniqueSessionId("mcp-commit-fires"), "mcp__skyline__git_commit", {
+    subcommand: "commit",
+  });
+  assert.equal(code, 0);
+  assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /ADVISOR GATE/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("MCP-served name: Stop blocks (exit 2, FINAL attestation missing) after a commit", () => {
+  const tmp = freshTmp();
+  const t = writeTranscript(tmp, [
+    assistantSkillInvoke(MCP_FEATURE),
+    assistantGitCommit(),
+    assistantText("still working on the next slice"),
+  ]);
+  const { code, err } = runStop(t, uniqueSessionId("mcp-stop-blocks"));
+  assert.equal(code, 2);
+  assert.match(err, /FINAL attestation missing/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("MCP-served name: plugin_skyline-claude_skyline:debug-loop-skill is NOT a feature-loop invocation", () => {
+  const tmp = freshTmp();
+  const t = writeTranscript(tmp, [
+    assistantSkillInvoke(MCP_DEBUG),
+    assistantGitCommit(),
+    assistantText("fixed it"),
+  ]);
+  const { code, err } = runStop(t, uniqueSessionId("mcp-other-skill"));
+  assert.equal(code, 0);
+  assert.equal(err, "");
+  const c = runCommit(t, uniqueSessionId("mcp-other-skill-c"), "mcp__skyline__git_commit", { subcommand: "commit" });
+  assert.equal(c.out, "");
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
 test("commit mode: non-commit-shaped tool call exits before any transcript read", () => {
   const tmp = freshTmp();
   const t = writeTranscript(tmp, [assistantSkillInvoke("feature-loop-skill")]);
