@@ -119,7 +119,7 @@ test("the prompt names the MCP-served skill by its exact namespaced name", () =>
 const helper = require("./loop-report-path");
 const gate = require("./skyline-loop-gate");
 
-// The pre-1.5.37 prompt, byte for byte (chat mode and no-path file mode).
+// The pre-1.5.37 prompt (chat mode and no-path file mode), with the 1.5.41 MCP-served skill name.
 const DEPOSIT_PROMPT_LEGACY =
   "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke plugin_skyline-claude_skyline:skylore-deposit-skill and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
 
