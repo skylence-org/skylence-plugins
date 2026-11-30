@@ -453,7 +453,9 @@ function forEachAssistantMessage(text, fn) {
 }
 
 // Real invocation only: a Skill tool_use call whose input names
-// feature-loop-skill (bare or namespaced, e.g. "skyline-claude:feature-loop-skill").
+// feature-loop-skill: bare, or namespaced `<server>:feature-loop-skill`. Since
+// 1.5.41 the skill is MCP-served, so the live form through this plugin is
+// "plugin_skyline-claude_skyline:feature-loop-skill" (pinned by a test).
 // Deliberately NOT a substring match on the raw transcript text: the ambient
 // available-skills listing names every INSTALLED skill, including
 // feature-loop-skill, in EVERY session on a box with this plugin present —

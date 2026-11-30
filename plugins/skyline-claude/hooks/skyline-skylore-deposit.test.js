@@ -63,7 +63,7 @@ test("fires exactly once per session: first Stop blocks, second allows", () => {
   // but no longer offers the exit ramp would push every session into a deposit.
   assert.match(out.reason, /re-derive/, "asks the durability question inline");
   assert.match(out.reason, /"Nothing durable" is a correct answer/, "empty deposit stays an explicit answer");
-  assert.match(out.reason, /invoke skylore-deposit-skill/, "hands off to the skill");
+  assert.match(out.reason, /invoke plugin_skyline-claude_skyline:skylore-deposit-skill/, "hands off to the skill");
   assert.ok(
     out.reason.length < 400,
     `prompt must stay a pointer, not a procedure (was ${out.reason.length} chars)`
@@ -89,31 +89,23 @@ test("malformed stdin exits 0 silent", () => {
   assert.equal(res.stdout.trim(), "");
 });
 
-// The prompt hands off to a skill by NAME. A pointer to a skill that does not
-// exist, or whose frontmatter name has drifted, dies silently: the agent is
-// told to invoke something unloadable and is left with no procedure at all.
-// Same failure class as a hooks.json matcher that can never match.
-test("the skill the prompt names exists and its frontmatter name matches", () => {
+// The prompt hands off to a skill by NAME. Since 1.5.41 the skill is served by
+// the skyline MCP server (SEP-2640), not shipped by this plugin, so there is
+// no SKILL.md to check. What dies silently is a bare or misspelled name: Claude
+// Code resolves an MCP skill as `<server>:<skill>`, and through this plugin the
+// server is `plugin_skyline-claude_skyline`. Pin the exact namespaced name, and
+// that no stale bare invocation remains.
+test("the prompt names the MCP-served skill by its exact namespaced name", () => {
   const res = run({ stop_hook_active: false }, "sess-deposit-skill-ref");
-  const named = JSON.parse(res.stdout.trim()).reason.match(
-    /invoke ([a-z0-9-]+-skill)/
-  );
+  const reason = JSON.parse(res.stdout.trim()).reason;
+  const named = reason.match(/invoke ([^\s]+-skill)/);
   assert.ok(named, "prompt names a skill to invoke");
-
-  const skillFile = path.resolve(
-    __dirname,
-    "..",
-    "skills",
-    named[1],
-    "SKILL.md"
-  );
-  assert.ok(fs.existsSync(skillFile), `${named[1]} ships at skills/${named[1]}/SKILL.md`);
-
-  const frontmatter = fs.readFileSync(skillFile, "utf8").split("---")[1] || "";
-  assert.match(
-    frontmatter,
-    new RegExp(`name:\\s*${named[1]}\\b`),
-    "SKILL.md frontmatter name matches the name the prompt invokes"
+  assert.equal(named[1], "plugin_skyline-claude_skyline:skylore-deposit-skill");
+  assert.doesNotMatch(reason, /invoke skylore-deposit-skill/, "no bare, unresolvable name");
+  assert.equal(
+    fs.existsSync(path.resolve(__dirname, "..", "skills")),
+    false,
+    "the plugin ships no skills/ directory (canonical source: binary-skyline)"
   );
 });
 
@@ -129,7 +121,7 @@ const gate = require("./skyline-loop-gate");
 
 // The pre-1.5.37 prompt, byte for byte (chat mode and no-path file mode).
 const DEPOSIT_PROMPT_LEGACY =
-  "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke skylore-deposit-skill and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
+  "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke plugin_skyline-claude_skyline:skylore-deposit-skill and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
 
 function qlrSess(tag) {
   const s = `sess-qlr-${tag}-${process.pid}`;
@@ -256,7 +248,7 @@ test("Q5: neither: blocks ONCE, names the newest existing report file (append, o
   // The pinned invariants of the prompt survive the file wording.
   assert.match(reason, /re-derive/);
   assert.match(reason, /"Nothing durable" is a correct answer/);
-  assert.match(reason, /invoke skylore-deposit-skill/);
+  assert.match(reason, /invoke plugin_skyline-claude_skyline:skylore-deposit-skill/);
   assert.match(reason, /Chat gets nothing, or one line\./);
   assert.ok(reason.length < 800, `still a pointer (${reason.length} chars)`);
   const r2 = runQ(fx, sess);
@@ -354,7 +346,10 @@ test("Q6 differential: chat mode output equals the 1.5.36 deposit hook for the s
   }
   const fx = qFixture(t, "diff");
   const old = path.join(fx.tmp, "old-deposit.js");
-  fs.writeFileSync(old, show.stdout);
+  // 1.5.41 (#67) changed exactly one thing in the prompt: the skill name is the
+  // MCP-served `plugin_skyline-claude_skyline:skylore-deposit-skill`. Apply that
+  // same rename to the old hook so the differential still proves nothing else moved.
+  fs.writeFileSync(old, show.stdout.split("invoke skylore-deposit-skill").join("invoke plugin_skyline-claude_skyline:skylore-deposit-skill"));
   fs.writeFileSync(fx.transcript, jsonl([toolUse("mcp__skyline__lore_mark")]));
   fs.writeFileSync(fx.paths.review, "loop-report: v1\nskylore: nothing durable\n");
   // Distinct stdin session ids per case: the new hook keys its marker on it,
@@ -380,15 +375,20 @@ test("Q6 differential: chat mode output equals the 1.5.36 deposit hook for the s
 // Skill text <-> hook contract: each loop skill prescribes its report header
 // and a column-0 `skylore:` line; a report in exactly that shape answers the
 // Stop check, so the normal path of a loop session never blocks.
-test("Q5: the report shape each loop SKILL.md prescribes (header + column-0 skylore line) answers the check", (t) => {
-  const skills = path.resolve(__dirname, "..", "skills");
+// The skills are MCP-served since 1.5.41, so the contract lines come from a
+// committed fixture (provenance inside it: binary-skyline tag v1.5.0), never a
+// sibling checkout or a plugin copy.
+test("Q5: the report shape each loop skill prescribes (header + column-0 skylore line) answers the check", (t) => {
+  const contract = JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", "loop-skill-report-contract.json"), "utf8"));
+  assert.match(contract._provenance, /binary-skyline tag v1\.5\.0/);
   const shapes = [
     ["feature-loop-skill", "# feature-loop FINAL", "final"],
     ["debug-loop-skill", "# debug-loop REPORT", "debug"],
     ["review-loop-skill", "# review-loop REPORT", "review"],
   ];
   for (const [skill, header, kind] of shapes) {
-    const text = fs.readFileSync(path.join(skills, skill, "SKILL.md"), "utf8");
+    const text = contract.skills[skill].join("\n");
+    assert.ok(text.length > 0, `${skill} fixture present`);
     assert.ok(text.includes(`\`${header}\` → \`loop-report: v1\``), `${skill} prescribes its header`);
     assert.ok(text.includes("`skylore: <nothing durable | marked <ids>>` at column 0"), `${skill} prescribes the skylore line`);
     assert.match(text, /dispatch brief names a destination .* ⇒ post there as well; .*still .*(report file|FINAL there)/, `${skill}: brief adds a destination, never replaces the file`);

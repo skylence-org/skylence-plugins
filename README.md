@@ -93,7 +93,9 @@ available in a fresh Claude Code session.
 **Claude Code** (`.claude-plugin/marketplace.json`):
 
 - `skyline-claude` — HTTP MCP + PreToolUse enforcement, daemon watchdog,
-  friction-nudge monitors, upgrade/uninstall commands.
+  friction-nudge monitors. The loop, skylore-deposit, upgrade and uninstall
+  skills are no longer shipped here: the skyline daemon serves them over MCP
+  (SEP-2640; skyline >= 1.5.0).
 - `skybox-claude` — skybox graph MCP + CLI→MCP hook + operate skill + commands.
   Read-only (does not replace native file tools).
 - `skyway-claude` — skyway workflow MCP + monitor + `/skyway-status` + operate.
@@ -129,11 +131,18 @@ MCP tools should include `skyline_read`, `skyline_grep`, `skyline_edit`,
 
 - **Grok**: use `/skyline-grok:upgrade`, `/skyline-grok:uninstall` (or the
   equivalent for skybox/skycastle/skyway).
-- **Claude**: run `/upgrade` or `/uninstall` from the installed plugin. The
-  skyline-claude upgrade updates the binary, runs `skyline setup`, restarts the
-  daemon, and ends with a summary of what changed (non-zero exit on failure).
-  The summary is also written to `~/.cache/skyline/upgrade-summary.txt`, for
-  when the daemon restart cuts the calling session's output short.
+- **Claude**: the `/upgrade` and `/uninstall` commands are gone from the plugin
+  (1.5.41). Ask for the `skyline-upgrade` / `skyline-uninstall` skill, served
+  by the skyline MCP server (`plugin_skyline-claude_skyline:skyline-upgrade`),
+  or, when the daemon is down, run the plain CLI: `skyline update --yes &&
+  skyline setup`.
+
+  MCP-served skills (the loop skills, `skylore-deposit-skill`, upgrade,
+  uninstall) need Claude Code >= 2.1.331 (beta). They are not available in
+  `claude -p`, the Agent SDK, cloud sessions, or Bedrock / Vertex / custom base
+  URLs, and stay off for Team/Enterprise until the org enables them. Without
+  them the hooks still run; the loop gate and the skylore Stop check name
+  skills the host cannot load.
 - **Codex**: ask for the upgrade or uninstall skill.
 
 Manual removal commands are printed by the uninstall flow. Package removal uses
