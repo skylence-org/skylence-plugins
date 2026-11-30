@@ -135,7 +135,8 @@ MCP tools should include `skyline_read`, `skyline_grep`, `skyline_edit`,
   (1.5.41). Ask for the `skyline-upgrade` / `skyline-uninstall` skill, served
   by the skyline MCP server (`plugin_skyline-claude_skyline:skyline-upgrade`),
   or, when the daemon is down, run the plain CLI: `skyline update --yes &&
-  skyline setup`.
+  skyline setup` (npm-managed install: `npm i -g @skylence-ai/skyline@latest
+  && skyline setup`), then `skyline daemon restart --port 7333`.
 
   MCP-served skills (the loop skills, `skylore-deposit-skill`, upgrade,
   uninstall) need Claude Code >= 2.1.331 (beta). They are not available in

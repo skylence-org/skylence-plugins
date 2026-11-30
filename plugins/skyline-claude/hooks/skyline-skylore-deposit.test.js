@@ -63,9 +63,9 @@ test("fires exactly once per session: first Stop blocks, second allows", () => {
   // but no longer offers the exit ramp would push every session into a deposit.
   assert.match(out.reason, /re-derive/, "asks the durability question inline");
   assert.match(out.reason, /"Nothing durable" is a correct answer/, "empty deposit stays an explicit answer");
-  assert.match(out.reason, /invoke plugin_skyline-claude_skyline:skylore-deposit-skill/, "hands off to the skill");
+  assert.match(out.reason, /invoke the MCP-served skylore-deposit-skill \(plugin_skyline-claude_skyline:skylore-deposit-skill, or skyline:skylore-deposit-skill when skyline is wired directly\)/, "hands off to the skill");
   assert.ok(
-    out.reason.length < 400,
+    out.reason.length < 480,
     `prompt must stay a pointer, not a procedure (was ${out.reason.length} chars)`
   );
 
@@ -98,9 +98,11 @@ test("malformed stdin exits 0 silent", () => {
 test("the prompt names the MCP-served skill by its exact namespaced name", () => {
   const res = run({ stop_hook_active: false }, "sess-deposit-skill-ref");
   const reason = JSON.parse(res.stdout.trim()).reason;
-  const named = reason.match(/invoke ([^\s]+-skill)/);
+  const named = reason.match(/invoke the MCP-served (skylore-deposit-skill) \(([^)]*)\)/);
   assert.ok(named, "prompt names a skill to invoke");
-  assert.equal(named[1], "plugin_skyline-claude_skyline:skylore-deposit-skill");
+  assert.equal(named[1], "skylore-deposit-skill");
+  assert.match(named[2], /plugin_skyline-claude_skyline:skylore-deposit-skill/, "plugin-wired server name");
+  assert.match(named[2], /skyline:skylore-deposit-skill/, "direct skyline setup server name");
   assert.doesNotMatch(reason, /invoke skylore-deposit-skill/, "no bare, unresolvable name");
   assert.equal(
     fs.existsSync(path.resolve(__dirname, "..", "skills")),
@@ -121,7 +123,7 @@ const gate = require("./skyline-loop-gate");
 
 // The pre-1.5.37 prompt (chat mode and no-path file mode), with the 1.5.41 MCP-served skill name.
 const DEPOSIT_PROMPT_LEGACY =
-  "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke plugin_skyline-claude_skyline:skylore-deposit-skill and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
+  "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke the MCP-served skylore-deposit-skill (plugin_skyline-claude_skyline:skylore-deposit-skill, or skyline:skylore-deposit-skill when skyline is wired directly) and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
 
 function qlrSess(tag) {
   const s = `sess-qlr-${tag}-${process.pid}`;
@@ -248,7 +250,7 @@ test("Q5: neither: blocks ONCE, names the newest existing report file (append, o
   // The pinned invariants of the prompt survive the file wording.
   assert.match(reason, /re-derive/);
   assert.match(reason, /"Nothing durable" is a correct answer/);
-  assert.match(reason, /invoke plugin_skyline-claude_skyline:skylore-deposit-skill/);
+  assert.match(reason, /invoke the MCP-served skylore-deposit-skill \(plugin_skyline-claude_skyline:skylore-deposit-skill, or skyline:skylore-deposit-skill when skyline is wired directly\)/);
   assert.match(reason, /Chat gets nothing, or one line\./);
   assert.ok(reason.length < 800, `still a pointer (${reason.length} chars)`);
   const r2 = runQ(fx, sess);
@@ -349,7 +351,7 @@ test("Q6 differential: chat mode output equals the 1.5.36 deposit hook for the s
   // 1.5.41 (#67) changed exactly one thing in the prompt: the skill name is the
   // MCP-served `plugin_skyline-claude_skyline:skylore-deposit-skill`. Apply that
   // same rename to the old hook so the differential still proves nothing else moved.
-  fs.writeFileSync(old, show.stdout.split("invoke skylore-deposit-skill").join("invoke plugin_skyline-claude_skyline:skylore-deposit-skill"));
+  fs.writeFileSync(old, show.stdout.split("invoke skylore-deposit-skill").join("invoke the MCP-served skylore-deposit-skill (plugin_skyline-claude_skyline:skylore-deposit-skill, or skyline:skylore-deposit-skill when skyline is wired directly)"));
   fs.writeFileSync(fx.transcript, jsonl([toolUse("mcp__skyline__lore_mark")]));
   fs.writeFileSync(fx.paths.review, "loop-report: v1\nskylore: nothing durable\n");
   // Distinct stdin session ids per case: the new hook keys its marker on it,
