@@ -717,6 +717,14 @@ const LIFECYCLE_CASES = [
   ["sudo -c CLASS", "sudo -c staff skyline daemon restart --port 7333 | tee /tmp/x.log"],
   ["nice -n N", "nice -n 5 skyline daemon restart --port 7333 | tee /tmp/x.log"],
   ["|& as a pipe separator", "true |& skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  // #73 bounce 2: N1 (an escaped char is part of the word, so the # after it is no comment), m1, m2.
+  ["escaped space, then #", "echo a\\ #x; skyline daemon restart | tee /tmp/x.log"],
+  ["escaped semicolon, then #", "echo a\\;#; skyline daemon restart | tee /tmp/x.log"],
+  ["backslash-CR-LF is an escaped CR, then a newline", "echo foo \\\r\nskyline daemon restart | tee /tmp/x.log"],
+  ["sudo --login-class CLASS", "sudo --login-class staff skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo --login-class=CLASS", "sudo --login-class=staff skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo --auth-type TYPE", "sudo --auth-type bsd_auth skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo --auth-type=TYPE", "sudo --auth-type=bsd_auth skyline daemon restart --port 7333 | tee /tmp/x.log"],
 ];
 
 for (const [label, command] of LIFECYCLE_CASES) {
@@ -772,6 +780,9 @@ const MUST_REDIRECT = [
   ["escaped semicolon in an env -S payload", "nohup env -S 'echo a\\; skyline daemon restart' | tee /tmp/x.log"],
   // M3: an unquoted # at a word start comments out the rest of the line.
   ["comment holding a separator", "echo hi # note; skyline daemon restart --port 1 | tee /tmp/x.log"],
+  // #73 bounce 2 (N1): a # glued to a word, by an escape or a continuation, is not a comment.
+  ["continuation glues # onto the lifecycle word", "skyline daemon restart\\\n#x | tee /tmp/x.log"],
+  ["continuation after a space leaves # a comment", "echo a \\\n#x; skyline daemon restart | tee /tmp/x.log"],
 ];
 
 for (const [label, command] of MUST_REDIRECT) {

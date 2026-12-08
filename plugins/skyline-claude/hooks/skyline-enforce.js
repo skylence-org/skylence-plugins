@@ -590,7 +590,7 @@ const SHELL_C_CLUSTER = /^-[A-Za-z]*c[A-Za-z]*$/;
 // token and needs no entry. Without this, -u root leaves root as the program.
 // -a and -c are the BSD/macOS auth type and login class.
 const SUDO_VALUE_FLAGS =
-  /^(-u|--user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-R|--chroot|-r|--role|-t|--type|-T|--command-timeout|-U|--other-user|-a|-c)$/;
+  /^(-u|--user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-R|--chroot|-r|--role|-t|--type|-T|--command-timeout|-U|--other-user|-a|-c|--login-class|--auth-type)$/;
 const SUDO_VALUE_LETTERS = "ugCDhpRrtTUac";
 
 // Tokens a wrapper's flag consumes: 2 when it takes a separate value, else 1.
@@ -620,6 +620,10 @@ function splitStages(command) {
   let cur = "";
   let q = null;
   let arith = 0; // open parens of an unquoted $(( ... ))
+  // True at the start of a word: a # is a comment only here. Any appended
+  // character clears it (an escaped one too). A continuation join leaves it
+  // alone: it adds nothing to the word, so `a \<NL>#x` is still a comment.
+  let ws = true;
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (q) {
@@ -632,18 +636,22 @@ function splitStages(command) {
       continue;
     }
     if (c === "\\") {
-      if (s[i + 1] === "\n") i += 1;
-      else if (s[i + 1] === "\r" && s[i + 2] === "\n") i += 2;
-      else if (i + 1 < s.length) cur += c + s[++i];
+      if (s[i + 1] === "\n") {
+        i += 1;
+        continue;
+      }
+      ws = false;
+      if (i + 1 < s.length) cur += c + s[++i];
       else cur += c;
       continue;
     }
     if (c === '"' || c === "'") {
       q = c;
+      ws = false;
       cur += c;
       continue;
     }
-    if (c === "#" && (i === 0 || /[\s;&|()]/.test(s[i - 1]))) {
+    if (c === "#" && ws) {
       while (i + 1 < s.length && s[i + 1] !== "\n") i++;
       continue;
     }
@@ -651,16 +659,19 @@ function splitStages(command) {
       if (c === "(") arith++;
       else if (c === ")") arith--;
       cur += c;
+      ws = false;
       continue;
     }
     if (c === "$" && s[i + 1] === "(" && s[i + 2] === "(") {
       arith = 2;
       cur += "$((";
+      ws = false;
       i += 2;
       continue;
     }
     if (c === "<" && s[i + 1] === "<" && s[i + 2] === "<") {
       cur += "<<<"; // a here-string, not a heredoc
+      ws = false;
       i += 2;
       continue;
     }
@@ -669,6 +680,7 @@ function splitStages(command) {
       if (m) {
         heredocs.push({ word: m[2] ?? m[3] ?? m[4].replace(/\\/g, ""), strip: m[1] === "-" });
         cur += m[0];
+        ws = false;
         i += m[0].length - 1;
         continue;
       }
@@ -676,6 +688,7 @@ function splitStages(command) {
     if (c === "\n") {
       stages.push(cur);
       cur = "";
+      ws = true;
       let pos = i + 1;
       for (const h of heredocs.splice(0)) {
         while (pos < s.length) {
@@ -692,10 +705,12 @@ function splitStages(command) {
     if (c === ";" || c === "|" || (c === "&" && s[i + 1] === "&")) {
       stages.push(cur);
       cur = "";
+      ws = true;
       if ((c === "|" && (s[i + 1] === "|" || s[i + 1] === "&")) || c === "&") i++;
       continue;
     }
     cur += c;
+    ws = /[\s;&|()]/.test(c);
   }
   stages.push(cur);
   return stages;
