@@ -701,6 +701,22 @@ const LIFECYCLE_CASES = [
     "cat > /tmp/x.md <<EOF\nfoo | skyline daemon restart\nEOF\nskyline daemon restart --port 7333 | tee /tmp/x.log",
   ],
   ["lifecycle line after a newline", "echo recovering\nskyline daemon restart --port 7333 | tee /tmp/x.log"],
+  // #73 bounce 1 (I1): a continuation inside a real lifecycle call is one stage.
+  ["backslash-newline inside the lifecycle call", "skyline daemon \\\nrestart --port 7333 | tee /tmp/x.log"],
+  // M1: <<< is a here-string, so the << at i+1 must not open a heredoc.
+  ["here-string, then a lifecycle line", 'cat <<< "x" > /dev/null\nskyline daemon restart | tee /tmp/x.log'],
+  // M2: backslash in the heredoc word; << inside $(( )); a comment apostrophe.
+  ["heredoc word with a backslash", "cat > /tmp/x.md <<\\EOF\nfoo\nEOF\nskyline daemon restart | tee /tmp/x.log"],
+  ["arithmetic shift is not a heredoc", "echo $((1<<2))\nskyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["comment holding an apostrophe", "echo hi # it's fine\nskyline daemon restart --port 7333 | tee /tmp/x.log"],
+  // M4: clustered value flags, BSD -a/-c, nice -n, |&.
+  ["sudo -Eu USER", "sudo -Eu root skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo -nu USER", "sudo -nu root skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo -uUSER attached value", "sudo -uroot skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo -a TYPE", "sudo -a bsd_auth skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo -c CLASS", "sudo -c staff skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["nice -n N", "nice -n 5 skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["|& as a pipe separator", "true |& skyline daemon restart --port 7333 | tee /tmp/x.log"],
 ];
 
 for (const [label, command] of LIFECYCLE_CASES) {
@@ -748,6 +764,14 @@ const MUST_REDIRECT = [
   ["quoted heredoc word", "cat > /tmp/notes.md <<'EOF'\nfoo; skyline daemon restart\nEOF"],
   ["dash heredoc with tab-indented terminator", "cat > /tmp/notes.md <<-EOF\n\tskyline daemon restart\n\tEOF"],
   ["unterminated heredoc", "cat > /tmp/notes.md <<EOF\nskyline daemon restart"],
+  // #73 bounce 1 (I1): escapes keep a separator or a newline from splitting stages.
+  ["backslash-newline continuation into data", "echo foo \\\nskyline daemon restart --port 1 | tee /tmp/x.log"],
+  ["escaped semicolon", "echo \\; skyline daemon restart | tee /tmp/x.log"],
+  ["escaped pipe", "echo a \\| skyline daemon restart > /tmp/x.log"],
+  ["escaped quote inside double quotes", 'echo "a\\"; skyline daemon restart --port 1" | tee /tmp/x.log'],
+  ["escaped semicolon in an env -S payload", "nohup env -S 'echo a\\; skyline daemon restart' | tee /tmp/x.log"],
+  // M3: an unquoted # at a word start comments out the rest of the line.
+  ["comment holding a separator", "echo hi # note; skyline daemon restart --port 1 | tee /tmp/x.log"],
 ];
 
 for (const [label, command] of MUST_REDIRECT) {

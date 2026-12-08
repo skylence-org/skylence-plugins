@@ -588,23 +588,54 @@ const SHELL_C_CLUSTER = /^-[A-Za-z]*c[A-Za-z]*$/;
 
 // sudo's flags that take a separate value; the --opt=value spelling is one
 // token and needs no entry. Without this, -u root leaves root as the program.
+// -a and -c are the BSD/macOS auth type and login class.
 const SUDO_VALUE_FLAGS =
-  /^(-u|--user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-R|--chroot|-r|--role|-t|--type|-T|--command-timeout|-U|--other-user)$/;
+  /^(-u|--user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-R|--chroot|-r|--role|-t|--type|-T|--command-timeout|-U|--other-user|-a|-c)$/;
+const SUDO_VALUE_LETTERS = "ugCDhpRrtTUac";
 
-// Split a command line into stages on UNQUOTED ;, &&, ||, | and newlines, with
-// the same quote handling as shellTokens (#73). A heredoc body (the lines after
-// <<WORD up to a line equal to WORD) is data and never a stage.
+// Tokens a wrapper's flag consumes: 2 when it takes a separate value, else 1.
+// A short cluster is read like getopt: the first value letter takes the rest of
+// the token as its value (-uroot), or the next token when it ends the cluster
+// (-Eu root, -nu root). nice takes -n N.
+function wrapperFlagWidth(wrapper, flag) {
+  if (wrapper === "nice") return /^(-n|--adjustment)$/.test(flag) ? 2 : 1;
+  if (wrapper !== "sudo") return 1;
+  if (SUDO_VALUE_FLAGS.test(flag)) return 2;
+  if (!/^-[A-Za-z]{2,}$/.test(flag)) return 1;
+  for (let j = 1; j < flag.length; j++) {
+    if (SUDO_VALUE_LETTERS.includes(flag[j])) return j === flag.length - 1 ? 2 : 1;
+  }
+  return 1;
+}
+
+// Split a command line into stages on UNQUOTED ;, &&, ||, |, |& and newlines,
+// with the same quote handling as shellTokens (#73). A heredoc body (the lines
+// after <<WORD up to a line equal to WORD) is data and never a stage, and so is
+// a # comment. A backslash escapes the next character, so an escaped separator
+// stays in its stage and a backslash-newline continuation joins its lines.
 function splitStages(command) {
   const s = String(command || "");
   const stages = [];
   const heredocs = []; // { word, strip } read at the next newline
   let cur = "";
   let q = null;
+  let arith = 0; // open parens of an unquoted $(( ... ))
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
     if (q) {
+      if (c === "\\" && q === '"' && i + 1 < s.length) {
+        cur += c + s[++i];
+        continue;
+      }
       if (c === q) q = null;
       cur += c;
+      continue;
+    }
+    if (c === "\\") {
+      if (s[i + 1] === "\n") i += 1;
+      else if (s[i + 1] === "\r" && s[i + 2] === "\n") i += 2;
+      else if (i + 1 < s.length) cur += c + s[++i];
+      else cur += c;
       continue;
     }
     if (c === '"' || c === "'") {
@@ -612,10 +643,31 @@ function splitStages(command) {
       cur += c;
       continue;
     }
-    if (c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") {
+    if (c === "#" && (i === 0 || /[\s;&|()]/.test(s[i - 1]))) {
+      while (i + 1 < s.length && s[i + 1] !== "\n") i++;
+      continue;
+    }
+    if (arith) {
+      if (c === "(") arith++;
+      else if (c === ")") arith--;
+      cur += c;
+      continue;
+    }
+    if (c === "$" && s[i + 1] === "(" && s[i + 2] === "(") {
+      arith = 2;
+      cur += "$((";
+      i += 2;
+      continue;
+    }
+    if (c === "<" && s[i + 1] === "<" && s[i + 2] === "<") {
+      cur += "<<<"; // a here-string, not a heredoc
+      i += 2;
+      continue;
+    }
+    if (c === "<" && s[i + 1] === "<") {
       const m = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()'"]+))/.exec(s.slice(i));
       if (m) {
-        heredocs.push({ word: m[2] ?? m[3] ?? m[4], strip: m[1] === "-" });
+        heredocs.push({ word: m[2] ?? m[3] ?? m[4].replace(/\\/g, ""), strip: m[1] === "-" });
         cur += m[0];
         i += m[0].length - 1;
         continue;
@@ -640,7 +692,7 @@ function splitStages(command) {
     if (c === ";" || c === "|" || (c === "&" && s[i + 1] === "&")) {
       stages.push(cur);
       cur = "";
-      if ((c === "|" && s[i + 1] === "|") || c === "&") i++;
+      if ((c === "|" && (s[i + 1] === "|" || s[i + 1] === "&")) || c === "&") i++;
       continue;
     }
     cur += c;
@@ -669,7 +721,7 @@ function isDaemonLifecycle(command, depth = 0) {
       if (/^(sudo|command|nice|nohup|time)$/.test(wrapper)) {
         i++;
         while (i < tokens.length && tokens[i].startsWith("-")) {
-          i += wrapper === "sudo" && SUDO_VALUE_FLAGS.test(tokens[i]) ? 2 : 1;
+          i += wrapperFlagWidth(wrapper, tokens[i]);
         }
       } else if (wrapper === "env") {
         i++;
