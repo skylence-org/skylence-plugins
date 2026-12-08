@@ -65,6 +65,7 @@ const SESSIONS = [
   "sess-env-narrow-flag",
   "sess-env-narrow-grep",
   "sess-env-down",
+  "sess-lifecycle-redirect",
 ];
 
 function cleanMarkers() {
@@ -670,6 +671,24 @@ const LIFECYCLE_CASES = [
     "/usr/local/bin/skyline daemon --port 7333 install --label com.skylence.skyline.daemon " +
       "--log /tmp/skyline-daemon-install.log --force",
   ],
+  // #29: wrapper spellings and the pause/resume verbs. Each ends in a tee so
+  // the size threshold cannot excuse it.
+  ["env with an assignment", "env FOO=1 skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["env -u NAME", "env -u FOO skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["env -i with an assignment", "env -i PATH=/usr/bin skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["env -i -u with assignments", "env -i -u FOO BAR=2 PATH=/usr/bin skyline daemon stop | tee /tmp/x.log"],
+  ["env -S payload", "env -S 'skyline daemon restart --port 7333' | tee /tmp/x.log"],
+  ["bash -lc", 'bash -lc "skyline daemon restart --port 7333" | tee /tmp/x.log'],
+  ["bash -ic", "bash -ic 'skyline daemon restart' | tee /tmp/x.log"],
+  ["sh -xc", 'sh -xc "skyline daemon stop" | tee /tmp/x.log'],
+  ["zsh -lc with a long-option before", 'zsh --no-rcs -lc "skyline daemon restart" | tee /tmp/x.log'],
+  ["exec", "exec skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["eval, double-quoted", 'eval "skyline daemon restart --port 7333" | tee /tmp/x.log'],
+  ["eval, single-quoted", "eval 'skyline daemon restart --port 7333' | tee /tmp/x.log"],
+  ["eval, unquoted words", "eval skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["pause", "skyline daemon pause --port 7333 | tee /tmp/x.log"],
+  ["resume", "skyline daemon resume --port 7333 | tee /tmp/x.log"],
+  ["nested wrappers", 'sudo env FOO=1 bash -lc "exec skyline daemon pause" | tee /tmp/x.log'],
 ];
 
 for (const [label, command] of LIFECYCLE_CASES) {
@@ -689,6 +708,32 @@ for (const [label, command] of LIFECYCLE_CASES) {
       "must never advise restarting the daemon through the daemon"
     );
     assert.match(r.stderr, /daemon lifecycle command/, "explicit pass-through notice");
+  });
+}
+
+// #29 "What NOT to change": none of these is the tokenized command
+// "skyline daemon <lifecycle verb>", so each must still redirect (exit 2) and
+// never print the pass-through notice. Each is padded past the size threshold.
+const MUST_REDIRECT = [
+  ["grep for the phrase", 'grep -rn "skyline daemon restart" docs/ | head -40'],
+  ["cat a restart-notes log", "cat /Users/jv/notes/skyline-daemon-restart-notes.log | head -40"],
+  ["heredoc body holding the phrase", "cat > /tmp/notes.md <<EOF\nskyline daemon restart\nEOF"],
+  ["./myskyline", "./myskyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["skylinex", "skylinex daemon restart --port 7333 | tee /tmp/x.log"],
+  ["command substitution as the program", "$(echo skyline) daemon restart --port 7333 | tee /tmp/x.log"],
+  ["daemon status", "skyline daemon status --port 7333 | tee /tmp/x.log"],
+  ["env -u eats skyline, leaving daemon as the program", "env -u skyline daemon restart | tee /tmp/x.log"],
+  ["bash -lc wrapping status", 'bash -lc "skyline daemon status" | tee /tmp/x.log'],
+  ["eval wrapping a grep", "eval \"grep -rn 'skyline daemon restart' docs/\" | head -40"],
+  ["exec grep", 'exec grep -rn "skyline daemon restart" docs/ | head -40'],
+];
+
+for (const [label, command] of MUST_REDIRECT) {
+  test("lifecycle exemption stays narrow, still redirects: " + label, () => {
+    assert.ok(command.length >= 120 || /[|><]/.test(command), "case must defeat the size threshold");
+    const r = runHook("bash", { CLAUDE_SESSION_ID: "sess-lifecycle-redirect" }, { tool_input: { command } });
+    assert.ok(!/daemon lifecycle command/.test(r.stderr), "no pass-through notice; stderr was: " + r.stderr);
+    assert.equal(r.status, 2, "must redirect; stderr was: " + r.stderr);
   });
 }
 
