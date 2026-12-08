@@ -2,11 +2,12 @@
 // Run with: node --test plugins/skyline-claude/hooks/skyline-enforce-reach.test.js
 //
 // The hook must never block an agent that cannot REACH the skyline tools
-// (operator ruling 2026-12-08): a subagent whose tool allowlist has neither a
-// skyline tool nor ToolSearch, a subagent whose tool list the hook cannot
-// resolve, and a main session whose skyline MCP server was removed (#49). The
-// main session with the tools, and a subagent that has them, stay enforced
-// with the deny text unchanged.
+// (operator ruling 2026-12-08): a subagent whose tool allowlist names no
+// skyline tool (ToolSearch alone does not count), a subagent whose tool list
+// the hook cannot resolve, and a main session whose skyline MCP servers were
+// all removed (#49). The main session with the tools stays enforced with the
+// deny text unchanged; a subagent that has them stays enforced, and its deny
+// text adds one sentence on loading the tools via ToolSearch.
 //
 // Signals (measured on Claude Code 2.1.339, see the hook's agentCanReachSkyline):
 // PreToolUse carries agent_id + agent_type only inside a subagent, and

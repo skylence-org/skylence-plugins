@@ -26,9 +26,9 @@
 //     maintenance_locked:true (daemon refuses every call). A healthy daemon
 //     (406 on a bare GET /mcp) stays enforced. See probeDaemon.
 //   skylence-plugins#47/#48/#49: AGENT-REACH GUARD fails open for an agent
-//     that cannot reach the skyline tools (a subagent whose allowlist has
-//     neither them nor ToolSearch, or whose tool list is unknown; a session
-//     whose skyline MCP server was removed). See agentCanReachSkyline.
+//     that cannot reach the skyline tools (a subagent whose allowlist names
+//     no skyline tool, or whose tool list is unknown; a session whose skyline
+//     MCP servers were all removed). See agentCanReachSkyline.
 // Modes: read | edit | grep | glob | bash (unknown => exit 0)
 
 const http = require("http");
@@ -935,7 +935,8 @@ function probeDaemon() {
 // as before unless the transcript POSITIVELY shows the skyline server
 // removed. A subagent is enforced only when its listed tools reach skyline
 // ("*", "All tools", "All tools except" a list sparing ToolSearch and the
-// skyline tools, or an explicit list naming ToolSearch or a skyline tool);
+// whole skyline server, or an explicit list naming a skyline tool, the server
+// prefix or a wildcard; ToolSearch alone does not count, see toolsReachSkyline);
 // it fails open when they do not, or when its tool list cannot be found.
 const SKYLINE_SERVER_NAMES = new Set(["plugin:skyline-claude:skyline", "skyline"]);
 const TRANSCRIPT_MARKS = [
