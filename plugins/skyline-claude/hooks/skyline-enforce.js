@@ -586,23 +586,91 @@ const ENV_VALUE_FLAGS = /^(-u|--unset|-C|--chdir)$/;
 // -c anywhere in a short-flag cluster: -c, -lc, -ic, -xc.
 const SHELL_C_CLUSTER = /^-[A-Za-z]*c[A-Za-z]*$/;
 
+// sudo's flags that take a separate value; the --opt=value spelling is one
+// token and needs no entry. Without this, -u root leaves root as the program.
+const SUDO_VALUE_FLAGS =
+  /^(-u|--user|-g|--group|-C|--close-from|-D|--chdir|-h|--host|-p|--prompt|-R|--chroot|-r|--role|-t|--type|-T|--command-timeout|-U|--other-user)$/;
+
+// Split a command line into stages on UNQUOTED ;, &&, ||, | and newlines, with
+// the same quote handling as shellTokens (#73). A heredoc body (the lines after
+// <<WORD up to a line equal to WORD) is data and never a stage.
+function splitStages(command) {
+  const s = String(command || "");
+  const stages = [];
+  const heredocs = []; // { word, strip } read at the next newline
+  let cur = "";
+  let q = null;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (q) {
+      if (c === q) q = null;
+      cur += c;
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      q = c;
+      cur += c;
+      continue;
+    }
+    if (c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") {
+      const m = /^<<(-?)[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()'"]+))/.exec(s.slice(i));
+      if (m) {
+        heredocs.push({ word: m[2] ?? m[3] ?? m[4], strip: m[1] === "-" });
+        cur += m[0];
+        i += m[0].length - 1;
+        continue;
+      }
+    }
+    if (c === "\n") {
+      stages.push(cur);
+      cur = "";
+      let pos = i + 1;
+      for (const h of heredocs.splice(0)) {
+        while (pos < s.length) {
+          let end = s.indexOf("\n", pos);
+          if (end === -1) end = s.length;
+          const line = s.slice(pos, end);
+          pos = end + 1;
+          if ((h.strip ? line.replace(/^\t+/, "") : line) === h.word) break;
+        }
+      }
+      i = Math.min(pos, s.length) - 1;
+      continue;
+    }
+    if (c === ";" || c === "|" || (c === "&" && s[i + 1] === "&")) {
+      stages.push(cur);
+      cur = "";
+      if ((c === "|" && s[i + 1] === "|") || c === "&") i++;
+      continue;
+    }
+    cur += c;
+  }
+  stages.push(cur);
+  return stages;
+}
+
 function isDaemonLifecycle(command, depth = 0) {
   const raw = String(command || "").trim();
   if (!raw || depth > 2) return false;
-  for (const stage of raw.split(/(?:&&|\|\||[|;])/)) {
+  for (const stage of splitStages(raw)) {
     const tokens = shellTokens(stage.trim());
     let i = 0;
     let payload = null; // a command line a wrapper executes, checked as a whole
-    // Walk the wrapper prefix (#29): env assignments, then sudo/command/nice/
-    // nohup/time, env (with its flags, flag values and assignments) and exec,
-    // in any order, until the program word. mapBashCommand skips the same set.
+    // Walk the wrapper prefix (#29): env assignments, then sudo (flags and
+    // their values), command/nice/nohup/time, env (with its flags, flag values
+    // and assignments) and exec, in any order, until the program word.
+    // mapBashCommand skips a narrower set: sudo/env/command/nice/nohup/time
+    // with bare flags only (no exec, no env -S payload, no flag values, no
+    // assignments after env).
     for (;;) {
       while (i < tokens.length && ASSIGNMENT.test(tokens[i])) i++;
       if (i >= tokens.length) break;
       const wrapper = path.basename(unquote(tokens[i]));
       if (/^(sudo|command|nice|nohup|time)$/.test(wrapper)) {
         i++;
-        while (i < tokens.length && tokens[i].startsWith("-")) i++;
+        while (i < tokens.length && tokens[i].startsWith("-")) {
+          i += wrapper === "sudo" && SUDO_VALUE_FLAGS.test(tokens[i]) ? 2 : 1;
+        }
       } else if (wrapper === "env") {
         i++;
         while (i < tokens.length) {
@@ -979,7 +1047,12 @@ function probeDaemon() {
 // whole skyline server, or an explicit list naming a skyline tool, the server
 // prefix or a wildcard; ToolSearch alone does not count, see toolsReachSkyline);
 // it fails open when they do not, or when its tool list cannot be found.
-const SKYLINE_SERVER_NAMES = new Set(["plugin:skyline-claude:skyline", "skyline"]);
+// A skyline server's tool-name prefix; a tool is "<prefix>__<tool>".
+const SKYLINE_PREFIX = {
+  "plugin:skyline-claude:skyline": "mcp__plugin_skyline-claude_skyline",
+  skyline: "mcp__skyline",
+};
+const SKYLINE_SERVER_NAMES = new Set(Object.keys(SKYLINE_PREFIX));
 const TRANSCRIPT_MARKS = [
   Buffer.from('{"type":"agent_listing_delta"'),
   Buffer.from('{"type":"mcp_instructions_delta"'),
@@ -1088,12 +1161,6 @@ function splitTools(list) {
   out.push(cur);
   return out.map((n) => n.replace(/\(.*$/s, "").trim());
 }
-
-// A skyline server's tool-name prefix; a tool is "<prefix>__<tool>".
-const SKYLINE_PREFIX = {
-  "plugin:skyline-claude:skyline": "mcp__plugin_skyline-claude_skyline",
-  skyline: "mcp__skyline",
-};
 
 // live: the skyline servers the transcript shows live, or null when it shows
 // no server events (Code Mode, old transcripts): then every spelling counts,

@@ -689,6 +689,18 @@ const LIFECYCLE_CASES = [
   ["pause", "skyline daemon pause --port 7333 | tee /tmp/x.log"],
   ["resume", "skyline daemon resume --port 7333 | tee /tmp/x.log"],
   ["nested wrappers", 'sudo env FOO=1 bash -lc "exec skyline daemon pause" | tee /tmp/x.log'],
+  // #73 item 1: the user switch's value is not the program word.
+  ["sudo -u USER", "sudo -u root skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo --user USER", "sudo --user root skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo --user=USER", "sudo --user=root skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo -E", "sudo -E skyline daemon restart --port 7333 | tee /tmp/x.log"],
+  ["sudo -E -u USER -g GROUP", "sudo -E -u root -g wheel skyline daemon restart | tee /tmp/x.log"],
+  // #73 item 3: a heredoc ends at its terminator, then the next line is a stage again.
+  [
+    "lifecycle line after a heredoc",
+    "cat > /tmp/x.md <<EOF\nfoo | skyline daemon restart\nEOF\nskyline daemon restart --port 7333 | tee /tmp/x.log",
+  ],
+  ["lifecycle line after a newline", "echo recovering\nskyline daemon restart --port 7333 | tee /tmp/x.log"],
 ];
 
 for (const [label, command] of LIFECYCLE_CASES) {
@@ -726,6 +738,16 @@ const MUST_REDIRECT = [
   ["bash -lc wrapping status", 'bash -lc "skyline daemon status" | tee /tmp/x.log'],
   ["eval wrapping a grep", "eval \"grep -rn 'skyline daemon restart' docs/\" | head -40"],
   ["exec grep", 'exec grep -rn "skyline daemon restart" docs/ | head -40'],
+  // #73 item 1: -u eats skyline, leaving daemon as the program.
+  ["sudo -u eats skyline, leaving daemon as the program", "sudo -u skyline daemon restart | tee /tmp/x.log"],
+  ["sudo --user eats skyline", "sudo --user skyline daemon restart | tee /tmp/x.log"],
+  // #73 item 3: separators inside quotes and heredoc bodies are data.
+  ["single-quoted semicolon", "echo 'a; skyline daemon restart --port 1' | tee /tmp/x.log"],
+  ["double-quoted &&", 'echo "a && skyline daemon restart" | tee /tmp/x.log'],
+  ["heredoc body holding a pipe stage", "cat > /tmp/notes.md <<EOF\nfoo | skyline daemon restart\nEOF"],
+  ["quoted heredoc word", "cat > /tmp/notes.md <<'EOF'\nfoo; skyline daemon restart\nEOF"],
+  ["dash heredoc with tab-indented terminator", "cat > /tmp/notes.md <<-EOF\n\tskyline daemon restart\n\tEOF"],
+  ["unterminated heredoc", "cat > /tmp/notes.md <<EOF\nskyline daemon restart"],
 ];
 
 for (const [label, command] of MUST_REDIRECT) {
