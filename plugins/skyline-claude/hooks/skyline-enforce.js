@@ -577,9 +577,14 @@ function isSubThreshold(command) {
 // This is not a new escape hatch: short lifecycle commands already passed by
 // accident via isSubThreshold(). It makes the pass-through intentional and
 // length-independent.
-const LIFECYCLE_VERBS = /^(start|stop|restart|install|uninstall|kill-all)$/;
+const LIFECYCLE_VERBS = /^(start|stop|restart|install|uninstall|kill-all|pause|resume)$/;
 const DAEMON_VALUE_FLAGS =
   /^(-p|--port|-H|--host|--label|--log|--log-file|--timeout|--config|--pid-file)$/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+// env's flags that take a separate value (-S is handled as a payload below).
+const ENV_VALUE_FLAGS = /^(-u|--unset|-C|--chdir)$/;
+// -c anywhere in a short-flag cluster: -c, -lc, -ic, -xc.
+const SHELL_C_CLUSTER = /^-[A-Za-z]*c[A-Za-z]*$/;
 
 function isDaemonLifecycle(command, depth = 0) {
   const raw = String(command || "").trim();
@@ -587,23 +592,59 @@ function isDaemonLifecycle(command, depth = 0) {
   for (const stage of raw.split(/(?:&&|\|\||[|;])/)) {
     const tokens = shellTokens(stage.trim());
     let i = 0;
-    // same prefix skipping as mapBashCommand: env assignments, then wrappers
-    while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
-    while (
-      i < tokens.length &&
-      /^(sudo|env|command|nice|nohup|time)$/.test(path.basename(unquote(tokens[i])))
-    ) {
-      i++;
-      while (i < tokens.length && tokens[i].startsWith("-")) i++;
+    let payload = null; // a command line a wrapper executes, checked as a whole
+    // Walk the wrapper prefix (#29): env assignments, then sudo/command/nice/
+    // nohup/time, env (with its flags, flag values and assignments) and exec,
+    // in any order, until the program word. mapBashCommand skips the same set.
+    for (;;) {
+      while (i < tokens.length && ASSIGNMENT.test(tokens[i])) i++;
+      if (i >= tokens.length) break;
+      const wrapper = path.basename(unquote(tokens[i]));
+      if (/^(sudo|command|nice|nohup|time)$/.test(wrapper)) {
+        i++;
+        while (i < tokens.length && tokens[i].startsWith("-")) i++;
+      } else if (wrapper === "env") {
+        i++;
+        while (i < tokens.length) {
+          const t = unquote(tokens[i]);
+          if (t === "-S" || t === "--split-string") {
+            payload = tokens.slice(i + 1).map(unquote).join(" ");
+            i = tokens.length;
+          } else if (ENV_VALUE_FLAGS.test(t)) i += 2; // -u FOO: FOO is not the program
+          else if (t.startsWith("-") || ASSIGNMENT.test(t)) i++;
+          else break;
+        }
+      } else if (wrapper === "exec") {
+        i++;
+        while (i < tokens.length && tokens[i].startsWith("-")) i += tokens[i] === "-a" ? 2 : 1;
+      } else break;
+    }
+    if (payload !== null) {
+      if (isDaemonLifecycle(payload, depth + 1)) return true;
+      continue;
     }
     if (i >= tokens.length) continue;
     const prog = path.basename(unquote(tokens[i]));
+    // eval re-parses its arguments as one command line.
+    if (prog === "eval") {
+      if (isDaemonLifecycle(tokens.slice(i + 1).map(unquote).join(" "), depth + 1)) return true;
+      continue;
+    }
     // `sh -c "skyline daemon restart"` wraps the payload in one quoted token,
     // so recurse into it rather than miss the most common recovery shape.
+    // The -c may sit in a flag cluster (-lc); the first operand ends the flags.
     if (/^(sh|bash|zsh|dash)$/.test(prog)) {
-      const cIdx = tokens.indexOf("-c", i + 1);
-      if (cIdx !== -1 && tokens[cIdx + 1] != null) {
-        if (isDaemonLifecycle(unquote(tokens[cIdx + 1]), depth + 1)) return true;
+      for (let j = i + 1; j < tokens.length; j++) {
+        const t = unquote(tokens[j]);
+        if (/^[-+][oO]$/.test(t)) {
+          j++; // -o pipefail
+          continue;
+        }
+        if (t === "--" || !t.startsWith("-")) break;
+        if (SHELL_C_CLUSTER.test(t)) {
+          if (tokens[j + 1] != null && isDaemonLifecycle(unquote(tokens[j + 1]), depth + 1)) return true;
+          break;
+        }
       }
       continue;
     }
@@ -1048,29 +1089,36 @@ function splitTools(list) {
   return out.map((n) => n.replace(/\(.*$/s, "").trim());
 }
 
-function isSkylineToolName(n) {
-  return /^mcp__(plugin_skyline-claude_)?skyline(__|$)/.test(n);
-}
+// A skyline server's tool-name prefix; a tool is "<prefix>__<tool>".
+const SKYLINE_PREFIX = {
+  "plugin:skyline-claude:skyline": "mcp__plugin_skyline-claude_skyline",
+  skyline: "mcp__skyline",
+};
 
-// An exclusion that removes every skyline tool: the server prefix, its
-// wildcard, or every MCP tool.
-function isWholeSkylineServer(n) {
-  return n === "mcp__*" || /^mcp__(plugin_skyline-claude_)?skyline(__\*)?$/.test(n);
-}
-
-function toolsReachSkyline(spec) {
+// live: the skyline servers the transcript shows live, or null when it shows
+// no server events (Code Mode, old transcripts): then every spelling counts,
+// as in #70. With live servers (#71) a list reaches skyline only through the
+// tools or prefix of one of them, and an exclusion closes it only when it
+// removes every live server.
+function toolsReachSkyline(spec, live) {
   if (spec === "*" || /^all tools$/i.test(spec)) return true;
+  const prefixes = (live || Object.keys(SKYLINE_PREFIX)).map((n) => SKYLINE_PREFIX[n]);
   const except = spec.match(/^all tools except (.*)$/is);
   if (except) {
-    // Still reachable unless ToolSearch or the whole skyline server is
-    // excluded; dropping one skyline tool leaves the others loadable.
-    return !splitTools(except[1]).some((n) => n === "ToolSearch" || isWholeSkylineServer(n));
+    // Still reachable unless ToolSearch is excluded or the whole server is;
+    // dropping one skyline tool leaves the others loadable.
+    const names = splitTools(except[1]);
+    if (names.includes("ToolSearch")) return false;
+    const gone = (p) => names.some((n) => n === "mcp__*" || n === p || n === p + "__*");
+    return live ? !prefixes.every(gone) : !prefixes.some(gone);
   }
   // An explicit list must name a skyline tool, the server prefix, or a
   // wildcard. ToolSearch alone does not count: measured on Claude Code
   // 2.1.339 (ip47 bounce 1, M4), a subagent defined with "tools: Read,
   // ToolSearch" is given Read only, so it cannot load the skyline tools.
-  return splitTools(spec).some((n) => n === "*" || n === "mcp__*" || isSkylineToolName(n));
+  return splitTools(spec).some(
+    (n) => n === "*" || n === "mcp__*" || prefixes.some((p) => n === p || n.startsWith(p + "__"))
+  );
 }
 
 // {reachable:true, subagent?} | {reachable:false, reason}. The only place the
@@ -1081,10 +1129,9 @@ function agentCanReachSkyline(input) {
   // with two skyline servers, removing one leaves the other's tools.
   const servers = facts ? [...facts.servers] : [];
   if (servers.length && !servers.some(([, live]) => live)) {
-    return {
-      reachable: false,
-      reason: `the skyline MCP server ${servers.map(([n]) => n).join(", ")} was removed from this session`,
-    };
+    const names = servers.map(([n]) => n);
+    const who = names.length > 1 ? "servers " + names.join(" and ") + " were" : "server " + names[0] + " was";
+    return { reachable: false, reason: "the skyline MCP " + who + " removed from this session" };
   }
   if (!input.agent_id) return { reachable: true };
   const type = input.agent_type ? label(input.agent_type) : "(no agent_type)";
@@ -1092,7 +1139,8 @@ function agentCanReachSkyline(input) {
   if (spec === undefined) {
     return { reachable: false, reason: `subagent ${type} tool list is unknown` };
   }
-  if (toolsReachSkyline(spec)) return { reachable: true, subagent: true };
+  const live = servers.length ? servers.filter(([, l]) => l).map(([n]) => n) : null;
+  if (toolsReachSkyline(spec, live)) return { reachable: true, subagent: true };
   return { reachable: false, reason: `subagent ${type} has no skyline tools` };
 }
 

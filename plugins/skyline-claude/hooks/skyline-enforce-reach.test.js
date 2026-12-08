@@ -86,6 +86,10 @@ const BUILTIN_LISTING = [
   ["except-one-skyline", "Keeps ToolSearch. (Tools: All tools except Agent, mcp__plugin_skyline-claude_skyline__run)"],
   ["except-toolsearch", "No ToolSearch. (Tools: All tools except Agent, ToolSearch)"],
   ["except-server", "No skyline server. (Tools: All tools except mcp__plugin_skyline-claude_skyline)"],
+  ["bare-reader", "Names the bare server. (Tools: Read, mcp__skyline__read)"],
+  ["wild-mcp", "All MCP tools. (Tools: Read, mcp__*)"],
+  ["except-bare", "No bare skyline server. (Tools: All tools except mcp__skyline)"],
+  ["except-both", "No skyline server at all. (Tools: All tools except mcp__skyline, mcp__plugin_skyline-claude_skyline__*)"],
 ];
 
 const agentListing = (pairs = BUILTIN_LISTING) => ({
@@ -323,7 +327,7 @@ test("#49: with both skyline servers live, removing one stays enforced (either o
     assertEnforced(`${gone} removed`, await call("Read", { transcript_path: tp }));
   }
   const tp = transcript([...both, mcpDelta([], [SERVER]), mcpDelta([], ["skyline"])]);
-  assertAllowed("both removed", await call("Read", { transcript_path: tp }), /was removed from this session, allowing Read/);
+  assertAllowed("both removed", await call("Read", { transcript_path: tp }), /servers .* and .* were removed from this session, allowing Read/);
 });
 
 test("a reachable subagent's deny adds the ToolSearch sentence; the main-session deny does not", async () => {
@@ -335,4 +339,51 @@ test("a reachable subagent's deny adds the ToolSearch sentence; the main-session
   assertEnforced("general-purpose", gp);
   assert.ok(!main.stderr.includes(SENTENCE), "main deny unchanged");
   assert.equal(gp.stderr, main.stderr.replace(/\n$/, "") + SENTENCE + "\n");
+});
+
+// --- #71: reach is judged against the LIVE skyline servers -------------------
+
+const BOTH_LIVE = [agentListing(), mcpDelta([SERVER, "skyline"], [])];
+const BARE_LIVE = [agentListing(), mcpDelta(["skyline"], [])];
+
+test("#71: both servers live, the plugin server excluded: enforced (the bare tools stay loadable); excluding both is allowed", async () => {
+  const tp = transcript(BOTH_LIVE);
+  assertEnforced("except-server, both live", await call("Read", sub("except-server", tp)));
+  assertEnforced("except-bare, both live", await call("Read", sub("except-bare", tp)));
+  assertAllowed("except-both", await call("Read", sub("except-both", tp)), /subagent except-both has no skyline tools/);
+  assertAllowed("except-toolsearch", await call("Read", sub("except-toolsearch", tp)), /subagent except-toolsearch has no skyline tools/);
+});
+
+test("#71: only the plugin server live, a list naming only a bare mcp__skyline__ tool is allowed", async () => {
+  const tp = transcript(LIVE);
+  assertAllowed("bare-reader", await call("Read", sub("bare-reader", tp)), /subagent bare-reader has no skyline tools, allowing Read/);
+  assertEnforced("skyline-reader", await call("Read", sub("skyline-reader", tp)));
+  assertEnforced("wild-mcp", await call("Read", sub("wild-mcp", tp)));
+});
+
+test("#71: both live, either spelling in a list reaches; only the bare server live mirrors the plugin-only case", async () => {
+  const both = transcript(BOTH_LIVE);
+  for (const type of ["bare-reader", "skyline-reader"]) assertEnforced(type + ", both live", await call("Read", sub(type, both)));
+  const bare = transcript(BARE_LIVE);
+  assertEnforced("bare-reader, bare live", await call("Read", sub("bare-reader", bare)));
+  assertAllowed("skyline-reader, bare live", await call("Read", sub("skyline-reader", bare)), /subagent skyline-reader has no skyline tools/);
+  assertEnforced("except-server, bare live", await call("Read", sub("except-server", bare)));
+  assertAllowed("except-bare, bare live", await call("Read", sub("except-bare", bare)), /subagent except-bare has no skyline tools/);
+});
+
+test("#71: with no server events in the transcript, #70 name matching is unchanged", async () => {
+  const tp = transcript([agentListing()]);
+  for (const type of ["bare-reader", "skyline-reader", "wild-mcp", "except-one-skyline", "general-purpose"]) {
+    assertEnforced(type + ", no events", await call("Read", sub(type, tp)));
+  }
+  for (const type of ["except-server", "except-bare", "except-both", "except-toolsearch", "searcher"]) {
+    assertAllowed(type + ", no events", await call("Read", sub(type, tp)), new RegExp("subagent " + type + " has no skyline tools"));
+  }
+});
+
+test("#71: two removed servers read 'servers X and Y were removed'; one keeps the singular", async () => {
+  const tp = transcript([...BOTH_LIVE, mcpDelta([], [SERVER]), mcpDelta([], ["skyline"])]);
+  assertAllowed("both removed", await call("Read", { transcript_path: tp }), /^skyline-enforce: the skyline MCP servers plugin:skyline-claude:skyline and skyline were removed from this session, allowing Read\n$/);
+  const one = transcript([...LIVE, mcpDelta([], [SERVER])]);
+  assertAllowed("one removed", await call("Read", { transcript_path: one }), /^skyline-enforce: the skyline MCP server plugin:skyline-claude:skyline was removed from this session, allowing Read\n$/);
 });
