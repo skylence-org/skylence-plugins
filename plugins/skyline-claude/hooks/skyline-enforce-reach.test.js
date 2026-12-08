@@ -81,6 +81,10 @@ const BUILTIN_LISTING = [
   ["searcher", "Has ToolSearch. (Tools: Read, ToolSearch)"],
   ["skyline-reader", "Names a skyline tool. (Tools: Read, mcp__plugin_skyline-claude_skyline__read)"],
   ["my-plugin:helper", "A plugin agent whose name has a colon. (Tools: Read, Grep)"],
+  ["paren-skyline", "Parenthesised entries. (Tools: Read, Bash(git log:*), mcp__plugin_skyline-claude_skyline__read)"],
+  ["except-one-skyline", "Keeps ToolSearch. (Tools: All tools except Agent, mcp__plugin_skyline-claude_skyline__run)"],
+  ["except-toolsearch", "No ToolSearch. (Tools: All tools except Agent, ToolSearch)"],
+  ["except-server", "No skyline server. (Tools: All tools except mcp__plugin_skyline-claude_skyline)"],
 ];
 
 const agentListing = (pairs = BUILTIN_LISTING) => ({
@@ -206,11 +210,34 @@ test("subagents with Tools: * / All tools / All tools except (no ToolSearch) are
   }
 });
 
-test("subagents whose allowlist names ToolSearch or a skyline tool are enforced", async () => {
+test("subagents whose allowlist names a skyline tool (parenthesised entries included) are enforced", async () => {
   const tp = transcript(LIVE);
-  for (const type of ["searcher", "skyline-reader"]) {
+  for (const type of ["skyline-reader", "paren-skyline"]) {
     assertEnforced(type, await call("Read", sub(type, tp)));
   }
+});
+
+// Measured on 2.1.339 (bounce 1, M4): a subagent with tools "Read, ToolSearch"
+// is not given ToolSearch, so naming it alone does not reach the tools.
+test("an allowlist naming ToolSearch but no skyline tool is allowed", async () => {
+  const tp = transcript(LIVE);
+  assertAllowed("searcher", await call("Read", sub("searcher", tp)), /subagent searcher has no skyline tools, allowing Read/);
+});
+
+test("All tools except one skyline tool is enforced; except ToolSearch or the whole server is allowed", async () => {
+  const tp = transcript(LIVE);
+  assertEnforced("except-one-skyline", await call("Read", sub("except-one-skyline", tp)));
+  for (const type of ["except-toolsearch", "except-server"]) {
+    assertAllowed(type, await call("Read", sub(type, tp)), new RegExp(`subagent ${type} has no skyline tools`));
+  }
+});
+
+test("a re-listing replaces the old spec: parenthesised entries parse, an unparsable spec makes the type unknown", async () => {
+  const relist = (d) => agentListing([["x", d]]);
+  const parens = transcript([...LIVE, relist("Open. (Tools: *)"), relist("Narrowed. (Tools: Read, Bash(git log:*))")]);
+  assertAllowed("parens", await call("Read", sub("x", parens)), /subagent x has no skyline tools/);
+  const broken = transcript([...LIVE, relist("Open. (Tools: *)"), relist("Broken. (Tools: Read, Bash(git")]);
+  assertAllowed("broken", await call("Read", sub("x", broken)), /subagent x tool list is unknown/);
 });
 
 // --- #47 / #48: restricted subagents fail open -------------------------------
@@ -284,4 +311,27 @@ test("a sub-threshold Bash in a restricted subagent still passes silently", asyn
   const r = await runHook("bash", { tool_name: "Bash", tool_input: { command: "ls" }, ...sub("restricted-probe", tp) });
   assert.equal(r.status, 0);
   assert.equal(r.stderr, "");
+});
+
+// --- bounce 1: two skyline servers, and the subagent deny sentence ----------
+
+test("#49: with both skyline servers live, removing one stays enforced (either order); removing both allows", async () => {
+  const both = [agentListing(), mcpDelta([SERVER, "skyline"], [])];
+  for (const gone of [SERVER, "skyline"]) {
+    const tp = transcript([...both, mcpDelta([], [gone])]);
+    assertEnforced(`${gone} removed`, await call("Read", { transcript_path: tp }));
+  }
+  const tp = transcript([...both, mcpDelta([], [SERVER]), mcpDelta([], ["skyline"])]);
+  assertAllowed("both removed", await call("Read", { transcript_path: tp }), /was removed from this session, allowing Read/);
+});
+
+test("a reachable subagent's deny adds the ToolSearch sentence; the main-session deny does not", async () => {
+  const tp = transcript(LIVE);
+  const SENTENCE = " Subagents with all tools load these via ToolSearch the same way.";
+  const main = await call("Read", { transcript_path: tp });
+  const gp = await call("Read", sub("general-purpose", tp));
+  assertEnforced("main", main);
+  assertEnforced("general-purpose", gp);
+  assert.ok(!main.stderr.includes(SENTENCE), "main deny unchanged");
+  assert.equal(gp.stderr, main.stderr.replace(/\n$/, "") + SENTENCE + "\n");
 });

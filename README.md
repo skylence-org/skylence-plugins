@@ -97,9 +97,9 @@ available in a fresh Claude Code session.
   skills are no longer shipped here: the skyline daemon serves them over MCP
   (SEP-2640; skyline >= 1.5.0). The enforcement hook allows native tools for
   an agent that cannot reach the skyline tools: a subagent whose `tools:`
-  list has neither a skyline tool nor ToolSearch (or whose list the
-  transcript does not show), and a session whose skyline MCP server was
-  removed (1.5.43).
+  list names no skyline tool (such a subagent is not given ToolSearch, so
+  naming it does not help), or whose list the transcript does not show, and
+  a session whose skyline MCP servers were all removed (1.5.43).
 - `skybox-claude` — skybox graph MCP + CLI→MCP hook + operate skill + commands.
   Read-only (does not replace native file tools).
 - `skyway-claude` — skyway workflow MCP + monitor + `/skyway-status` + operate.

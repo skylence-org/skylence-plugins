@@ -950,12 +950,13 @@ function label(v) {
   return String(v == null ? "" : v).replace(/[^\x21-\x7e]/g, "?").slice(0, 64);
 }
 
-// One pass over the transcript: the agent listing as last announced, and the
+// One pass over the transcript: the agent listing as last announced, and each
 // skyline server's last add/remove. Only lines holding an unescaped marker
 // are parsed, and only a parsed `attachment` of that exact type counts, so
 // delta text quoted inside a message or tool result is inert. Unreadable or
-// absent => null. Cost measured 2026-12-08: the largest transcript on the
-// box (21 MB) reads and scans in under 50 ms including node startup.
+// absent => null. Read whole on every gated call (no cache); measured
+// 2026-12-08: 24-34 ms up to 21 MB (the largest transcript on the box),
+// 55-65 ms at 100 MB, node startup included.
 function readTranscriptFacts(transcriptPath) {
   if (!transcriptPath) return null;
   let buf;
@@ -970,7 +971,7 @@ function readTranscriptFacts(transcriptPath) {
   }
   hits.sort((x, y) => x - y);
   const agents = new Map(); // agent type -> "(Tools: X)" spec
-  let skylineServer = null; // {name, live} from the LAST event naming it
+  const servers = new Map(); // skyline server name -> live, from the LAST event naming it
   let lineEnd = -1;
   for (const i of hits) {
     if (i < lineEnd) continue; // a second marker on a line already parsed
@@ -993,41 +994,95 @@ function readTranscriptFacts(transcriptPath) {
       for (const line of arr(a.addedLines)) {
         if (typeof line !== "string") continue;
         const t = types.find((x) => line.startsWith(`- ${x}: `));
-        const m = line.match(/\(Tools: ([^()]*)\)\s*$/);
-        if (t && m) agents.set(t, m[1].trim());
+        if (!t) continue;
+        // A (re-)listing whose spec does not parse makes the type unknown
+        // rather than leaving an older spec in force.
+        const spec = toolsSpec(line);
+        if (spec === null) agents.delete(t);
+        else agents.set(t, spec);
       }
     } else if (a.type === "mcp_instructions_delta") {
       for (const n of arr(a.removedNames)) {
-        if (SKYLINE_SERVER_NAMES.has(n)) skylineServer = { name: n, live: false };
+        if (SKYLINE_SERVER_NAMES.has(n)) servers.set(n, false);
       }
       for (const n of arr(a.addedNames)) {
-        if (SKYLINE_SERVER_NAMES.has(n)) skylineServer = { name: n, live: true };
+        if (SKYLINE_SERVER_NAMES.has(n)) servers.set(n, true);
       }
     }
   }
-  return { agents, skylineServer };
+  return { agents, servers };
+}
+
+// The trailing "(Tools: X)" group of a listing line, X returned trimmed.
+// X may hold parentheses ("Bash(git log:*)"); unbalanced or absent => null.
+function toolsSpec(line) {
+  const s = line.trimEnd();
+  const at = s.lastIndexOf("(Tools: ");
+  if (at === -1 || !s.endsWith(")")) return null;
+  const body = s.slice(at + "(Tools: ".length, -1);
+  let depth = 0;
+  for (const ch of body) {
+    depth += ch === "(" ? 1 : ch === ")" ? -1 : 0;
+    if (depth < 0) return null;
+  }
+  return depth === 0 ? body.trim() : null;
+}
+
+// Split a tool list on commas at paren depth 0; "Bash(git log:*)" -> "Bash".
+function splitTools(list) {
+  const out = [];
+  let depth = 0;
+  let cur = "";
+  for (const ch of list) {
+    if (ch === "," && depth === 0) {
+      out.push(cur);
+      cur = "";
+      continue;
+    }
+    if (ch === "(") depth++;
+    if (ch === ")") depth--;
+    cur += ch;
+  }
+  out.push(cur);
+  return out.map((n) => n.replace(/\(.*$/s, "").trim());
 }
 
 function isSkylineToolName(n) {
   return /^mcp__(plugin_skyline-claude_)?skyline(__|$)/.test(n);
 }
 
-function toolsReachSkyline(spec) {
-  if (spec === "*" || /^all tools$/i.test(spec)) return true;
-  const except = spec.match(/^all tools except (.*)$/i);
-  const names = (except ? except[1] : spec).split(",").map((n) => n.trim());
-  const named = names.some((n) => n === "ToolSearch" || isSkylineToolName(n));
-  return except ? !named : named;
+// An exclusion that removes every skyline tool: the server prefix, its
+// wildcard, or every MCP tool.
+function isWholeSkylineServer(n) {
+  return n === "mcp__*" || /^mcp__(plugin_skyline-claude_)?skyline(__\*)?$/.test(n);
 }
 
-// {reachable:true} | {reachable:false, reason}. The only place the hook
-// decides whether this agent can reach the skyline tools.
+function toolsReachSkyline(spec) {
+  if (spec === "*" || /^all tools$/i.test(spec)) return true;
+  const except = spec.match(/^all tools except (.*)$/is);
+  if (except) {
+    // Still reachable unless ToolSearch or the whole skyline server is
+    // excluded; dropping one skyline tool leaves the others loadable.
+    return !splitTools(except[1]).some((n) => n === "ToolSearch" || isWholeSkylineServer(n));
+  }
+  // An explicit list must name a skyline tool, the server prefix, or a
+  // wildcard. ToolSearch alone does not count: measured on Claude Code
+  // 2.1.339 (ip47 bounce 1, M4), a subagent defined with "tools: Read,
+  // ToolSearch" is given Read only, so it cannot load the skyline tools.
+  return splitTools(spec).some((n) => n === "*" || n === "mcp__*" || isSkylineToolName(n));
+}
+
+// {reachable:true, subagent?} | {reachable:false, reason}. The only place the
+// hook decides whether this agent can reach the skyline tools.
 function agentCanReachSkyline(input) {
   const facts = readTranscriptFacts(input.transcript_path);
-  if (facts && facts.skylineServer && !facts.skylineServer.live) {
+  // #49: fail open only when a skyline server was seen and none is live now;
+  // with two skyline servers, removing one leaves the other's tools.
+  const servers = facts ? [...facts.servers] : [];
+  if (servers.length && !servers.some(([, live]) => live)) {
     return {
       reachable: false,
-      reason: `the skyline MCP server ${facts.skylineServer.name} was removed from this session`,
+      reason: `the skyline MCP server ${servers.map(([n]) => n).join(", ")} was removed from this session`,
     };
   }
   if (!input.agent_id) return { reachable: true };
@@ -1036,7 +1091,7 @@ function agentCanReachSkyline(input) {
   if (spec === undefined) {
     return { reachable: false, reason: `subagent ${type} tool list is unknown` };
   }
-  if (toolsReachSkyline(spec)) return { reachable: true };
+  if (toolsReachSkyline(spec)) return { reachable: true, subagent: true };
   return { reachable: false, reason: `subagent ${type} has no skyline tools` };
 }
 
@@ -1205,6 +1260,9 @@ async function main() {
     }
   }
 
+  // A subagent that reaches the tools gets one more sentence; the
+  // main-session text stays byte-identical.
+  if (reach.subagent) outMsg += " Subagents with all tools load these via ToolSearch the same way.";
   process.stderr.write(outMsg + "\n");
   process.exit(2);
 }
