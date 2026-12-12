@@ -412,10 +412,12 @@ test("commit mode: stays silent when feature-loop-skill was never invoked (ambie
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-// --- MCP-served skill names (skylence-plugins#67) ---------------------------
-// Since 1.5.41 the loop skills are served by the skyline MCP server, so Claude
-// Code names them `<server>:<skill>`; through this plugin the server is
-// `plugin_skyline-claude_skyline`. The detector must accept that exact name.
+// --- Namespaced skill names (skylence-plugins#67, plugin skills 1.5.46) -----
+// Claude Code names a non-bare skill `<prefix>:<skill>`. 1.5.41-1.5.45 served
+// the loop skills over MCP (prefix `plugin_skyline-claude_skyline`); 1.5.46
+// ships them as plugin skills (prefix `skyline-claude`). The detector must
+// accept both exact names.
+const PLUGIN_FEATURE = "skyline-claude:feature-loop-skill";
 const MCP_FEATURE = "plugin_skyline-claude_skyline:feature-loop-skill";
 const MCP_DEBUG = "plugin_skyline-claude_skyline:debug-loop-skill";
 
@@ -423,6 +425,17 @@ test("MCP-served name: commit mode fires the ADVISOR GATE reminder for plugin_sk
   const tmp = freshTmp();
   const t = writeTranscript(tmp, [assistantSkillInvoke(MCP_FEATURE)]);
   const { code, out } = runCommit(t, uniqueSessionId("mcp-commit-fires"), "mcp__skyline__git_commit", {
+    subcommand: "commit",
+  });
+  assert.equal(code, 0);
+  assert.match(JSON.parse(out).hookSpecificOutput.additionalContext, /ADVISOR GATE/);
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test("plugin skill name: commit mode fires the ADVISOR GATE reminder for skyline-claude:feature-loop-skill", () => {
+  const tmp = freshTmp();
+  const t = writeTranscript(tmp, [assistantSkillInvoke(PLUGIN_FEATURE)]);
+  const { code, out } = runCommit(t, uniqueSessionId("plugin-commit-fires"), "mcp__skyline__git_commit", {
     subcommand: "commit",
   });
   assert.equal(code, 0);

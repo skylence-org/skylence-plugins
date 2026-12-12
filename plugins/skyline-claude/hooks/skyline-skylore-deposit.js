@@ -16,8 +16,8 @@
  * Stop reason is the worst place to put a procedure, since it lands as a wall
  * of text exactly when the agent wants to be finished, and it would have to be
  * kept in sync across the claude and grok twins. They live in
- * the MCP-served skylore-deposit-skill (binary-skyline skills/, SEP-2640;
- * since 1.5.41 the plugin ships no SKILL.md), which this prompt points at.
+ * the skylore-deposit-skill (plugins/skyline-claude/skills/, a byte copy of
+ * binary-skyline skills/), which this prompt points at.
  * What stays inline is only what must survive the skill being unavailable: the
  * question itself, and the fact that "nothing durable" is a correct answer.
  *
@@ -58,7 +58,7 @@ const path = require("path");
 const { sessionFileBase } = require("./loop-report-path");
 
 const DEPOSIT_PROMPT =
-  "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke the MCP-served skylore-deposit-skill (plugin_skyline-claude_skyline:skylore-deposit-skill, or skyline:skylore-deposit-skill when skyline is wired directly) and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
+  "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer — say it and stop. If there IS something, invoke the skylore-deposit-skill (skyline-claude:skylore-deposit-skill) and follow it: it covers recall-before-mark, supersede-instead-of-duplicate, scoping, and what does not belong in the bank.";
 
 const LORE_TOOL = /lore_(?:mark|supersede)$/;
 const SKYLORE_LINE = /^skylore:/m;
@@ -71,7 +71,7 @@ function filePrompt(target, kind) {
   return (
     "Stop check: anything this session that would cost the next one real time to re-derive? \"Nothing durable\" is a correct answer. " +
     `Answer in the session report, not in chat: append the \`skylore:\` line (\`skylore: nothing durable\`) to \`${target}\`, or include it in the ${doc} you write. ` +
-    "If there IS something, invoke the MCP-served skylore-deposit-skill (plugin_skyline-claude_skyline:skylore-deposit-skill, or skyline:skylore-deposit-skill when skyline is wired directly) and follow it, then write `skylore: marked <ids>` instead (a lore_mark or lore_supersede call also counts as the answer). " +
+    "If there IS something, invoke the skylore-deposit-skill (skyline-claude:skylore-deposit-skill) and follow it, then write `skylore: marked <ids>` instead (a lore_mark or lore_supersede call also counts as the answer). " +
     "Chat gets nothing, or one line."
   );
 }
