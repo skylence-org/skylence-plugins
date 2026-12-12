@@ -93,9 +93,10 @@ available in a fresh Claude Code session.
 **Claude Code** (`.claude-plugin/marketplace.json`):
 
 - `skyline-claude` — HTTP MCP + PreToolUse enforcement, daemon watchdog,
-  friction-nudge monitors. The loop, skylore-deposit, upgrade and uninstall
-  skills are no longer shipped here: the skyline daemon serves them over MCP
-  (SEP-2640; skyline >= 1.5.0). The enforcement hook allows native tools for
+  friction-nudge monitors. Ships the loop (debug/feature/review),
+  skylore-deposit, upgrade and uninstall skills as plugin skills
+  (`skyline-claude:<name>`), byte copies of binary-skyline `skills/`. The
+  enforcement hook allows native tools for
   an agent that cannot reach the skyline tools: a subagent whose `tools:`
   list names no skyline tool (such a subagent is not given ToolSearch, so
   naming it does not help), or whose list the transcript does not show, and
@@ -136,18 +137,11 @@ MCP tools should include `skyline_read`, `skyline_grep`, `skyline_edit`,
 - **Grok**: use `/skyline-grok:upgrade`, `/skyline-grok:uninstall` (or the
   equivalent for skybox/skycastle/skyway).
 - **Claude**: the `/upgrade` and `/uninstall` commands are gone from the plugin
-  (1.5.41). Ask for the `skyline-upgrade` / `skyline-uninstall` skill, served
-  by the skyline MCP server (`plugin_skyline-claude_skyline:skyline-upgrade`),
+  (1.5.41). Ask for the `skyline-upgrade` / `skyline-uninstall` skill
+  (`skyline-claude:skyline-upgrade`, shipped with the plugin since 1.5.46),
   or, when the daemon is down, run the plain CLI: `skyline update --yes &&
   skyline setup` (npm-managed install: `npm i -g @skylence-ai/skyline@latest
   && skyline setup`), then `skyline daemon restart --port 7333`.
-
-  MCP-served skills (the loop skills, `skylore-deposit-skill`, upgrade,
-  uninstall) need Claude Code >= 2.1.331 (beta). They are not available in
-  `claude -p`, the Agent SDK, cloud sessions, or Bedrock / Vertex / custom base
-  URLs, and stay off for Team/Enterprise until the org enables them. Without
-  them the hooks still run; the loop gate and the skylore Stop check name
-  skills the host cannot load.
 - **Codex**: ask for the upgrade or uninstall skill.
 
 Manual removal commands are printed by the uninstall flow. Package removal uses
