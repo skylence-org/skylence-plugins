@@ -7,7 +7,7 @@ Upgrade skyline with plain CLI commands, in order, using your shell tool. Run ev
 
 ## Before you start
 
-The daemon that serves this skill restarts during the upgrade (step 3, and inside `skyline update --yes` on its GitHub update path). That can drop your current MCP connection or cut a command's output short. This is expected, not a failure. After a drop, confirm with `skyline --version` and `skyline daemon status`, then continue from the step you were on.
+The skyline daemon restarts during the upgrade (step 3, and inside `skyline update --yes` on its GitHub update path). That can drop your current MCP connection or cut a command's output short. This is expected, not a failure. After a drop, confirm with `skyline --version` and `skyline daemon status`, then continue from the step you were on.
 
 1. Run `skyline --version` and keep the version it prints: the "before" version.
 

@@ -5,7 +5,7 @@ description: Uninstall/remove skyline. Removes MCP wiring, hooks, daemon autosta
 
 Remove skyline completely with plain CLI commands, in order, using your shell tool. A missing command or an already-removed daemon is success: keep going.
 
-Removing skyline stops the daemon that serves this skill, so your MCP connection will drop partway. That is expected. Everything below runs in your shell and does not need the connection.
+Removing skyline stops the skyline daemon, so your skyline MCP connection will drop partway. That is expected. Everything below runs in your shell and does not need the connection.
 
 ## 1. Binary side (while the skyline CLI still exists)
 
