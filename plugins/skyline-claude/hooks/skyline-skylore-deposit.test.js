@@ -105,9 +105,9 @@ test("the prompt names the MCP-served skill by its exact namespaced name", () =>
   assert.match(named[2], /skyline:skylore-deposit-skill/, "direct skyline setup server name");
   assert.doesNotMatch(reason, /invoke skylore-deposit-skill/, "no bare, unresolvable name");
   assert.equal(
-    fs.existsSync(path.resolve(__dirname, "..", "skills")),
-    false,
-    "the plugin ships no skills/ directory (canonical source: binary-skyline)"
+    fs.existsSync(path.resolve(__dirname, "..", "skills", "skylore-deposit-skill", "SKILL.md")),
+    true,
+    "the plugin ships the skylore-deposit-skill (byte copy of binary-skyline skills/)"
   );
 });
 
