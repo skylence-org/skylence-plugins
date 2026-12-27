@@ -18,6 +18,10 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
+// The suite may run inside a herdr pane: #84 changes what the hook does there,
+// so only the #84 tests set this.
+delete process.env.HERDR_ENV;
+
 const HOOK = path.resolve(__dirname, "skyline-enforce.js");
 // Ephemeral port to avoid clashes with parallel hook suites / leftover dummies.
 const UP_PORT = 18000 + (process.pid % 1000);
@@ -37,6 +41,9 @@ function getLegacyMarker(sess) {
   const key = String(sess).replace(/[^a-z0-9_-]/gi, "_");
   return path.join(os.tmpdir(), `skyline-enforce-session-${key}.marker`);
 }
+
+// #84: one session per command and HERDR_ENV value, so each gets a first refusal.
+const ORG_OFF_SESSIONS = 24;
 
 const SESSIONS = [
   "sess-down",
@@ -85,6 +92,11 @@ const SESSIONS = [
   "sess-menu-passthrough",
   "sess-hunt-a",
   "sess-hunt-b",
+  "sess-org-pass",
+  "sess-org-slot",
+  "sess-org-refuse",
+  "sess-org-menu",
+  ...Array.from({ length: ORG_OFF_SESSIONS }, (_, i) => `sess-org-off-${i}`),
   // no session id at all: the hook falls back to its ppid, this process
   String(process.pid),
 ];
@@ -1087,4 +1099,101 @@ test("self-env-inspection passes through even with the daemon down", () => {
   );
   assert.equal(r.status, 0, "never block a self-read on daemon-down either");
   assert.ok(!r.stderr.includes("run("), "no self-referential advice");
+});
+
+// --- #84: org commands of a herdr worker keep the session's environment ----
+
+const ORG_NOTICE =
+  "herdr org command; allowing native tool " +
+  "(run executes under the daemon's environment, without this session's HERDR_* and PATH)\n";
+const ORG_CALLS = [
+  ["a piped board call", "board list | head -20"],
+  [
+    "a long herdr call",
+    "herdr agent list --workspace w17 --format json --status working | jq '.agents[] | {name, pane, status, cwd}' | grep -v idle | head -40",
+  ],
+  ["an absolute path to board", "/opt/org/scripts/board list | head -20"],
+  ["a quoted path with a variable", '"$S/board" get x | tail'],
+  ["an env prefix with an assignment", "env A=1 board get x | cat"],
+  [
+    "a mixed line past the size threshold",
+    "cd /x && git status && board list --status in_progress --owner some-lane-name && echo padding-to-get-past-the-size-threshold-of-the-hook",
+  ],
+  ["board in a later stage", "jq -r .body x.json | board comment x --stdin"],
+  ["an sh -c payload", 'sh -c "board list" | head'],
+];
+
+function bashCall(session_id, command) {
+  return { cwd: REPO, session_id, tool_name: "Bash", tool_input: { command } };
+}
+
+function herdrEnv(HERDR_ENV) {
+  return { ...NO_ENV_SESSION, HERDR_ENV };
+}
+
+for (const [label, command] of ORG_CALLS) {
+  test("#84 HERDR_ENV=1 passes through: " + label, () => {
+    const r = runHook("bash", herdrEnv("1"), bashCall("sess-org-pass", command));
+    assert.equal(r.status, 0, "must not block; stderr was: " + r.stderr);
+    assert.equal(r.stderr, ORG_NOTICE);
+  });
+}
+
+test("#84 HERDR_ENV=1: every org command of the list passes, build-slot does not", () => {
+  const names =
+    "board herdr dispatch-worker doorbell waker-ctl relay-ctl fleet-ctl conduct " +
+    "review-package review-gate-check integration-gate tier-gauge jev-corpus";
+  for (const name of names.split(" ")) {
+    const r = runHook("bash", herdrEnv("1"), bashCall("sess-org-pass", name + " --help | cat"));
+    assert.equal(r.status, 0, name + "; stderr was: " + r.stderr);
+    assert.equal(r.stderr, ORG_NOTICE, name);
+  }
+  const r = runHook("bash", herdrEnv("1"), bashCall("sess-org-slot", "build-slot --help | cat"));
+  assert.equal(r.status, 2, "builds stay in skyline's job queue");
+});
+
+test("#84 without HERDR_ENV=1 the same commands get the exact refusal of before", () => {
+  let n = 0;
+  for (const value of [undefined, "", "0"]) {
+    for (const [label, command] of ORG_CALLS) {
+      const shown = command.length > 80 ? command.slice(0, 77) + "..." : command;
+      const r = runHook("bash", herdrEnv(value), bashCall(`sess-org-off-${n++}`, command));
+      assert.equal(r.status, 2, `HERDR_ENV=${value}: ${label}`);
+      assert.equal(
+        r.stderr,
+        `Use run({argv:["sh","-c",${JSON.stringify(command)}]}) instead of Bash \`${shown}\`.` +
+          ` Tools deferred? run ToolSearch("${MENU}") then retry.\n`,
+        `HERDR_ENV=${value}: ${label}`
+      );
+    }
+  }
+  assert.equal(n, ORG_OFF_SESSIONS, "every session id is in the cleanup list");
+});
+
+for (const [label, command] of [
+  ["echo of the name", "echo board | cat"],
+  ["grep for the name", "grep herdr file | head"],
+  ["a file named after it", "cat board.md | head"],
+  ["a build-slot call", "build-slot --lane x cargo check --all-targets | tail"],
+  ["the name inside quotes", 'echo "a; board list" | cat'],
+  ["the name in an sh -c argument", "sh -c 'echo board' | cat"],
+]) {
+  test("#84 HERDR_ENV=1 still refuses: " + label, () => {
+    const r = runHook("bash", herdrEnv("1"), bashCall("sess-org-refuse", command));
+    assert.equal(r.status, 2, "must redirect; stderr was: " + r.stderr);
+    assert.match(r.stderr, /^Use /);
+    assert.ok(!r.stderr.includes("herdr org command"), "no pass-through notice");
+  });
+}
+
+test("#84 a pass-through before the first refusal leaves it the full menu", () => {
+  const session_id = "sess-org-menu";
+  const pass = runHook("bash", herdrEnv("1"), bashCall(session_id, "board list | head -20"));
+  assert.equal(pass.status, 0, pass.stderr);
+  const r = runHook("bash", herdrEnv("1"), bashCall(session_id, "git diff | cat"));
+  assert.equal(r.status, 2);
+  assert.equal(
+    r.stderr,
+    `Use git({subcommand:"diff"}) instead of Bash \`git diff | cat\`. Tools deferred? run ToolSearch("${MENU}") then retry.\n`
+  );
 });

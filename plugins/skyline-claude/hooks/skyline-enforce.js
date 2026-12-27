@@ -29,6 +29,9 @@
 //     stay enforced) and /health
 //     maintenance_locked:true (daemon refuses every call). A healthy daemon
 //     (406 on a bare GET /mcp) stays enforced. See probeDaemon.
+//   skylence-plugins#84: HERDR ORG COMMAND pass-through: in a herdr pane
+//     (HERDR_ENV=1) board, herdr and the org scripts need the session's own
+//     HERDR_* and PATH, which `run` does not have. See isOrgCommand.
 //   skylence-plugins#47/#48/#49: AGENT-REACH GUARD fails open for an agent
 //     that cannot reach the skyline tools (a subagent whose allowlist names
 //     no skyline tool, or whose tool list is unknown; a session whose skyline
@@ -737,7 +740,10 @@ function splitStages(command) {
   return stages;
 }
 
-function isDaemonLifecycle(command, depth = 0) {
+// True when at least one stage of the command line, or of a payload a wrapper
+// or shell executes, runs a program that matches(program basename, its
+// arguments).
+function someProgram(command, matches, depth = 0) {
   const raw = String(command || "").trim();
   if (!raw || depth > 2) return false;
   for (const stage of splitStages(raw)) {
@@ -776,14 +782,14 @@ function isDaemonLifecycle(command, depth = 0) {
       } else break;
     }
     if (payload !== null) {
-      if (isDaemonLifecycle(payload, depth + 1)) return true;
+      if (someProgram(payload, matches, depth + 1)) return true;
       continue;
     }
     if (i >= tokens.length) continue;
     const prog = path.basename(unquote(tokens[i]));
     // eval re-parses its arguments as one command line.
     if (prog === "eval") {
-      if (isDaemonLifecycle(tokens.slice(i + 1).map(unquote).join(" "), depth + 1)) return true;
+      if (someProgram(tokens.slice(i + 1).map(unquote).join(" "), matches, depth + 1)) return true;
       continue;
     }
     // `sh -c "skyline daemon restart"` wraps the payload in one quoted token,
@@ -798,18 +804,24 @@ function isDaemonLifecycle(command, depth = 0) {
         }
         if (t === "--" || !t.startsWith("-")) break;
         if (SHELL_C_CLUSTER.test(t)) {
-          if (tokens[j + 1] != null && isDaemonLifecycle(unquote(tokens[j + 1]), depth + 1)) return true;
+          if (tokens[j + 1] != null && someProgram(unquote(tokens[j + 1]), matches, depth + 1)) return true;
           break;
         }
       }
       continue;
     }
-    if (prog !== "skyline") continue;
+    if (matches(prog, tokens.slice(i + 1).map(unquote))) return true;
+  }
+  return false;
+}
+
+function isDaemonLifecycle(command) {
+  return someProgram(command, (prog, after) => {
+    if (prog !== "skyline") return false;
     // Flags may sit anywhere, including between `daemon` and the verb. Drop
     // them, and drop the VALUE of a value-taking flag too: without that,
     // `skyline daemon --port 7333 install` reads 7333 as the subcommand.
     const words = [];
-    const after = tokens.slice(i + 1).map(unquote);
     for (let j = 0; j < after.length; j++) {
       const t = after[j];
       if (!t.startsWith("-")) {
@@ -818,9 +830,33 @@ function isDaemonLifecycle(command, depth = 0) {
       }
       if (DAEMON_VALUE_FLAGS.test(t)) j++; // `--port 7333`; `--port=7333` is one token
     }
-    if (words[0] === "daemon" && LIFECYCLE_VERBS.test(words[1] || "")) return true;
-  }
-  return false;
+    return words[0] === "daemon" && LIFECYCLE_VERBS.test(words[1] || "");
+  });
+}
+
+// Herdr org command pass-through (#84). The org scripts find their board, pane
+// and relay through HERDR_* and are on the session's PATH only; `run` is a
+// child of the daemon and has neither. One such stage is enough: the rest of a
+// mixed line runs in the same shell. build-slot is left out on purpose: builds
+// belong in skyline's job queue.
+const ORG_COMMANDS = new Set([
+  "board",
+  "herdr",
+  "dispatch-worker",
+  "doorbell",
+  "waker-ctl",
+  "relay-ctl",
+  "fleet-ctl",
+  "conduct",
+  "review-package",
+  "review-gate-check",
+  "integration-gate",
+  "tier-gauge",
+  "jev-corpus",
+]);
+
+function isOrgCommand(command) {
+  return process.env.HERDR_ENV === "1" && someProgram(command, (prog) => ORG_COMMANDS.has(prog));
 }
 
 // Self-environment inspection pass-through (see hardening lineage above).
@@ -1376,6 +1412,15 @@ async function main() {
     process.stderr.write(
       "environment self-inspection command; allowing native tool " +
         "(run executes under the daemon's environment, not this session's)\n"
+    );
+    process.exit(0);
+  }
+
+  // Herdr org command pass-through (#84): needs this session's HERDR_* and PATH.
+  if (MODE === "bash" && isOrgCommand(command)) {
+    process.stderr.write(
+      "herdr org command; allowing native tool " +
+        "(run executes under the daemon's environment, without this session's HERDR_* and PATH)\n"
     );
     process.exit(0);
   }
