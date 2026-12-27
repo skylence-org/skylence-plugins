@@ -40,6 +40,20 @@ installed and serving.
 - **Lifecycle:** `skyway daemon {status,stop,restart,kill}`.
 - **Update:** `skyway update -y`.
 
+## Daemon token
+
+A skyway daemon that asks for a token answers HTTP 401 (`SKY-AUTH-001`) until
+Antigravity sends it. Antigravity documents only fixed header values, so this
+plugin cannot fetch the token. This command adds it to your own
+`~/.gemini/config/mcp_config.json`:
+
+```bash
+agy mcp add --type http -H "Authorization: Bearer $(skyway auth token show)" skyway http://127.0.0.1:3090/mcp
+```
+
+Run it again after the token changes. The token is visible in the process list
+while the command runs.
+
 ## Install / config layout
 
 Antigravity plugins load from a per-user or per-workspace plugin directory:

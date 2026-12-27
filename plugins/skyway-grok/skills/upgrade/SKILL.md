@@ -11,3 +11,5 @@ Prefer `scripts/upgrade.sh`, or:
    (or the `update-plugin` skill)
 
 Tell the user to **restart the Grok session**.
+
+After the restart, HTTP 401 / `SKY-AUTH-001` means the daemon asks for its token. Fix: `export SKYWAY_DAEMON_TOKEN="$(skyway auth token show)"` (in the shell profile, then start Grok from a new shell). Never print the token.

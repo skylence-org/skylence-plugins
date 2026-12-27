@@ -15,6 +15,16 @@ fi
 echo ""
 echo "skyway binary updated and daemon restarted."
 echo ""
+# 3. The plugin's headersHelper (.mcp.json) runs this command for the daemon
+#    token. Its output is the token, so discard it.
+if skyway auth token show --headers-json >/dev/null 2>&1; then
+  echo "skyway auth token show --headers-json: ok (the plugin can send the daemon token)"
+else
+  echo "WARNING: \`skyway auth token show --headers-json\` failed, so the plugin sends no token." >&2
+  echo "A daemon that asks for one will refuse the connection. To see why:" >&2
+  echo "  skyway auth token show --headers-json >/dev/null" >&2
+fi
+echo ""
 echo "To pull the latest plugins, run:"
 echo "  claude plugin marketplace update skylence-plugins && claude plugin update skyway-claude"
 echo ""
