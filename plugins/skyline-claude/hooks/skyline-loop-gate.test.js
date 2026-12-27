@@ -2418,3 +2418,70 @@ test("#85 the report file and the chat FINAL keep working in a herdr session wit
   fs.appendFileSync(fx.transcript, assistantText(FINAL_ATTESTATION_TEXT) + "\n");
   assert.equal(fx.stop().code, 0, "chat FINAL");
 });
+
+// --- #83: the raw transcript filter in front of the parse --------------------
+// mayInvokeSkill decides on bytes whether a line can hold a Skill call for
+// feature-loop-skill. It may say yes too often, never no when skillInvoked
+// would find a call.
+const { mayInvokeSkill } = require("./skyline-loop-gate");
+const SKILL_NAMES = ["feature-loop-skill", PLUGIN_FEATURE, MCP_FEATURE];
+
+test("#83 raw filter: every line that holds a feature-loop Skill call gets through, however the JSON is spelled", () => {
+  const listing = skillListingLine();
+  for (const name of SKILL_NAMES) {
+    const call = toolUse("Skill", { skill: name });
+    assert.equal(mayInvokeSkill(Buffer.from(call)), true, `${name}: only line, no newline`);
+    assert.equal(mayInvokeSkill(Buffer.from([listing, call, listing].join("\n"))), true, `${name}: between listings`);
+    assert.equal(mayInvokeSkill(Buffer.from(JSON.stringify(JSON.parse(call), null, 1).replace(/\n/g, " "))), true, `${name}: spaced JSON`);
+    const noSkill = call.replace('"Skill"', '"\\u0053kill"');
+    const noName = call.replace("loop-skill", "loop\\u002dskill");
+    for (const escaped of [noSkill, noName]) {
+      assert.deepEqual(JSON.parse(escaped), JSON.parse(call), "the same call in other bytes");
+      assert.equal(mayInvokeSkill(Buffer.from([listing, escaped].join("\n"))), true, escaped);
+    }
+  }
+});
+
+test("#83 raw filter: a listing, prose, another skill, a quoted call and control-character escapes do not get through", () => {
+  const call = toolUse("Skill", { skill: PLUGIN_FEATURE });
+  for (const [label, entries] of [
+    ["empty", [""]],
+    ["listing", [skillListingLine()]],
+    ["prose", [assistantText("I will invoke feature-loop-skill now")]],
+    ["the name and Skill on different lines", [skillListingLine(), toolUse("Skill", { skill: "skyline-claude:debug-loop-skill" })]],
+    ["a call quoted inside a tool result", [assistantText(call)]],
+    ["ANSI escapes and an escaped backslash before u00", [assistantText("\u001b[31mred\u001b[0m and \\u0041")]],
+  ]) {
+    assert.equal(mayInvokeSkill(Buffer.from(entries.join("\n") + "\n")), false, label);
+  }
+});
+
+test("#83 Stop: a commit after a Skill call in any of the three name forms blocks; with the skill listing only it exits 0", (t) => {
+  for (const name of SKILL_NAMES) {
+    const fx = reportFixture(t, "raw-forms", [skillListingLine(), assistantSkillInvoke(name), assistantGitCommit()]);
+    const r = fx.stop();
+    assert.equal(r.code, 2, name);
+    assert.match(r.err, /FINAL attestation missing/, name);
+  }
+  const fx = reportFixture(t, "raw-listing", [skillListingLine(), assistantGitCommit()]);
+  assert.deepEqual(fx.stop(), { code: 0, signal: null, err: "", out: "" });
+});
+
+test("#83 Stop: a fork with the Skill call only in its inherited part gets through the filter and still exits 0", (t) => {
+  const fx = forkFixture(t, "raw-fork");
+  assert.equal(mayInvokeSkill(fs.readFileSync(fx.transcript)), true);
+  assert.deepEqual(fx.stop(), { code: 0, signal: null, err: "", out: "" });
+});
+
+test("#83 Stop: an empty, missing, directory or non-JSON transcript exits 0", (t) => {
+  const fx = reportFixture(t, "raw-odd", [""]);
+  const quiet = { code: 0, signal: null, err: "", out: "" };
+  assert.deepEqual(fx.stop(), quiet, "blank line only");
+  fs.writeFileSync(fx.transcript, "");
+  assert.deepEqual(fx.stop(), quiet, "empty");
+  fs.writeFileSync(fx.transcript, 'not json "Skill" x:feature-loop-skill"\n{"half":\n');
+  assert.equal(mayInvokeSkill(fs.readFileSync(fx.transcript)), true, "past the filter, into the parser");
+  assert.deepEqual(fx.stop(), quiet, "not JSON");
+  assert.deepEqual(fx.stop({}, undefined, undefined, { transcript_path: fx.tmp }), quiet, "a directory");
+  assert.deepEqual(fx.stop({}, undefined, undefined, { transcript_path: path.join(fx.tmp, "none.jsonl") }), quiet, "missing");
+});

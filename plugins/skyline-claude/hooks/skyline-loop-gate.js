@@ -159,6 +159,11 @@
  *  - SKYLINE_LOOP_REPORT_RETENTION_DAYS: non-negative integer, default 30;
  *    0 = never prune.
  *
+ * 1.5.52 (skylence-plugins#83): the transcript is read as bytes and decoded,
+ * split and parsed only when mayInvokeSkill says that a line can hold a Skill
+ * call for feature-loop-skill. No decision changes: without such a call both
+ * modes exit 0 anyway.
+ *
  * Fail-open on any stdin/transcript parse error, uncaught throw, or
  * unwritable block counter: exit 0, no output. A report file that does not
  * exist, fails a check, or cannot be read blocks (at most MAX_BLOCKS times
@@ -437,11 +442,37 @@ function readStdin() {
   }
 }
 
+const SKILL_NAME_END = 'feature-loop-skill"';
+const PRINTABLE_ESCAPE = "\\u00";
+
+// #83: can any line of this raw transcript hold a call that skillInvoked
+// finds? The tool name and the end of the skill name must be on one line. Per
+// line, because the skill listing puts the name in every transcript. Too much
+// may get through, never too little, so JSON that spells a printable character
+// as \u0020-\u007f counts as a yes: the plain search could miss a name in it.
+function mayInvokeSkill(buf) {
+  for (let i = buf.indexOf(SKILL_NAME_END); i !== -1; ) {
+    const nl = buf.indexOf(0x0a, i);
+    const end = nl === -1 ? buf.length : nl;
+    if (buf.subarray(buf.lastIndexOf(0x0a, i) + 1, end).includes('"Skill"')) return true;
+    i = buf.indexOf(SKILL_NAME_END, end);
+  }
+  for (let i = buf.indexOf(PRINTABLE_ESCAPE); i !== -1; i = buf.indexOf(PRINTABLE_ESCAPE, i + 4)) {
+    if (buf[i + 4] < 0x32 || buf[i + 4] > 0x37) continue; // \u00 0x, 1x, 8x-fx
+    let run = i;
+    while (run > 0 && buf[run - 1] === 0x5c) run -= 1;
+    if ((i - run) % 2 === 0) return true; // else the backslash itself is escaped
+  }
+  return false;
+}
+
+// "" when there is no transcript, or none that can hold the Skill call.
 function transcriptText(input) {
   try {
     const p = input.transcript_path;
     if (!p || !fs.existsSync(p)) return "";
-    return fs.readFileSync(p, "utf8");
+    const buf = fs.readFileSync(p);
+    return mayInvokeSkill(buf) ? buf.toString("utf8") : "";
   } catch (_e) {
     return "";
   }
@@ -1062,5 +1093,5 @@ if (require.main === module) {
     process.exit(0);
   }
 } else {
-  module.exports = { checkReportFile, isCommitCall, isLoopReport, missingFields, sanitizeSessionId, MAX_REPORT_BYTES };
+  module.exports = { checkReportFile, isCommitCall, isLoopReport, mayInvokeSkill, missingFields, sanitizeSessionId, MAX_REPORT_BYTES };
 }
