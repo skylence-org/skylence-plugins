@@ -11,7 +11,7 @@
       "description": "Wires the skyline MCP daemon into Claude Code: HTTP MCP server, PreToolUse enforcement redirecting Read/Edit/Write/Grep/Glob/Bash to skyline equivalents, and a daemon watchdog monitor that alerts Claude when the daemon goes down.",
       "source": {
         "source": "git-subdir",
-        "url": "skylence-be/skylence-plugins",
+        "url": "https://github.com/skylence-org/skylence-plugins.git",
         "path": "plugins/skyline-claude",
         "ref": "main"
       },
@@ -22,7 +22,7 @@
       "description": "Wires the skybox code-knowledge-graph MCP daemon into Claude Code (HTTP MCP on port 7070): query/context/impact/route_map plus the indexing tools for cross-repo code navigation, execution-flow tracing, and change-impact analysis. Read-only — complements native file tools, does not replace them.",
       "source": {
         "source": "git-subdir",
-        "url": "skylence-be/skylence-plugins",
+        "url": "https://github.com/skylence-org/skylence-plugins.git",
         "path": "plugins/skybox-claude",
         "ref": "main"
       },
@@ -33,7 +33,7 @@
       "description": "Wires the skyway workflow-orchestration MCP daemon into Claude Code (HTTP MCP on port 3090): run/step inspection, job control, workflow lint + source, cost estimation, and approval/waiter tools for authoring and operating .sky workflows. Additive — complements native tools, does not replace them.",
       "source": {
         "source": "git-subdir",
-        "url": "skylence-be/skylence-plugins",
+        "url": "https://github.com/skylence-org/skylence-plugins.git",
         "path": "plugins/skyway-claude",
         "ref": "main"
       },
@@ -44,7 +44,7 @@
       "description": "Wires the skycastle secrets-manager MCP daemon into Claude Code (HTTP MCP on port 8210): secret CRUD (get/set/list/delete, versions, tags), KMS, certificates, SSH, secret-scanning, PAM, AI, and token tools. Bundles a daemon watchdog monitor, a PreToolUse hook redirecting `skycastle secrets`/`export` CLI subcommands to the MCP tools, a /skycastle-status command, and an operate skill. Additive — complements native tools, does not replace them.",
       "source": {
         "source": "git-subdir",
-        "url": "skylence-be/skylence-plugins",
+        "url": "https://github.com/skylence-org/skylence-plugins.git",
         "path": "plugins/skycastle-claude",
         "ref": "main"
       },
