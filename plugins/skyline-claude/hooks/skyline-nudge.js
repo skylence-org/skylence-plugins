@@ -35,7 +35,9 @@ const {
 
 // --- anti-nag cap ----------------------------------------------------------
 // Session-scoped counter under tmpdir. fire 1 => full message, fires 2-3 =>
-// one-liner, fires >3 => silent. Any fs error => treat as fire 1 (fail-open).
+// one-liner, fires >3 => silent and nothing written (#83: at most 3 log lines
+// per session). Any fs error => treat as fire 1 (fail-open).
+const MAX_FIRES = 3;
 function bumpFire(sessionId) {
   const key = String(sessionId || "unknown").replace(/[^a-z0-9_-]/gi, "_");
   try {
@@ -47,6 +49,7 @@ function bumpFire(sessionId) {
       n = 0; // absent/unreadable counter => this is the first fire
     }
     n += 1;
+    if (n > MAX_FIRES) return n;
     try {
       fs.writeFileSync(f, String(n));
     } catch (_e) {
@@ -85,9 +88,8 @@ function genericMessage(pattern) {
 const ONE_LINER =
   "Reminder: before counting call sites from grep, reconcile with references and treat name_only or unproven hits as unconfirmed until you check the receiver.";
 
-// fire 1 => full (language-specific), fires 2-3 => one-liner, fires >3 => silent.
+// fire 1 => full (language-specific), fires 2-3 => one-liner.
 function buildMessage(lang, pattern, fireN) {
-  if (fireN >= 4) return null;
   if (fireN >= 2) return ONE_LINER;
   return lang === "php" ? phpMessage(pattern) : genericMessage(pattern);
 }
@@ -114,8 +116,9 @@ process.stdin.on("end", () => {
   const trimmed = pattern.trim();
   if (!isSymbolHunt(trimmed) || targetsNonCode(glob)) process.exit(0);
 
-  const lang = routeLang(trimmed, glob, cwd);
   const fireN = bumpFire(sessionId);
+  if (fireN > MAX_FIRES) process.exit(0); // capped -> silent, still fail-open exit 0
+  const lang = routeLang(trimmed, glob, cwd);
   logFire({
     ts: new Date().toISOString(),
     session_id: sessionId || null,
@@ -125,8 +128,6 @@ process.stdin.on("end", () => {
   });
 
   const message = buildMessage(lang, trimmed, fireN);
-  if (!message) process.exit(0); // capped -> silent, still fail-open exit 0
-
   process.stdout.write(
     JSON.stringify({
       hookSpecificOutput: {
