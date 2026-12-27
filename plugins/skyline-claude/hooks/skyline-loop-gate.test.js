@@ -42,6 +42,10 @@ const HOOK = path.resolve(__dirname, "skyline-loop-gate.js");
 // var explicitly (hookEnv).
 const SHARED_TMP = fs.mkdtempSync(path.join(os.tmpdir(), "loop-gate-shared-"));
 process.env.SKYLINE_LOOP_REPORT_DIR = path.join(SHARED_TMP, "reports");
+// The suite may run inside a herdr pane: only the #85 tests set these, and
+// always to a board of their own, never the real one.
+delete process.env.HERDR_ENV;
+delete process.env.HERDR_ORG_ROOT;
 after(() => fs.rmSync(SHARED_TMP, { recursive: true, force: true }));
 
 let seq = 0;
@@ -2222,4 +2226,195 @@ test("bounce 2 finding 1 controls: branch of branch, chain with B present, fork 
     files: { [s.B]: [...s.aEntries(), ...s.bOwn()] },
   }));
   assert.deepEqual(threeTurns(own), [2, 2, 0, 2, 2, 0, 2, 2, 0], "C's own build: scoped, per-turn budget");
+});
+
+// --- #85: a dispatched herdr worker's report on its org board --------------
+
+const COMMIT_AT = "2026-12-27T10:00:00.900Z";
+const ACCEPTED_NOTE = (slug) =>
+  ` The report is also accepted on this session's herdr board todo \`${slug}\`: a [DONE], [BLOCKER] or [INCIDENT] comment there, posted after the last commit.`;
+
+function commitAt(timestamp) {
+  return line({ ...JSON.parse(assistantGitCommit()), ...(timestamp ? { timestamp } : {}) });
+}
+
+// A worker session (skill invoked, one commit at COMMIT_AT, no FINAL) and an
+// org board of its own; never the real $HERDR_ORG_ROOT.
+function herdrFixture(t, tag, commits = [commitAt(COMMIT_AT)]) {
+  const fx = reportFixture(t, tag, [assistantSkillInvoke("feature-loop-skill"), ...commits, assistantText("reported on the board")]);
+  const root = path.join(fx.tmp, "org");
+  const todos = path.join(root, "todos");
+  fs.mkdirSync(todos, { recursive: true });
+  // As `board` writes it: frontmatter, body, "## Comments", then one
+  // "### <UTC time>" heading per comment.
+  const todo = (slug, comments, body = "brief") => {
+    const file = path.join(todos, `${slug}.md`);
+    const text = comments.map(([at, c]) => `\n### ${at}\n\n${c}\n`).join("");
+    fs.writeFileSync(file, `---\nid: ${slug}\nstatus: in_progress\n---\n\n${body}\n\n## Comments\n${text}`);
+    return file;
+  };
+  // Every call is a first Stop: the block budget is not under test here.
+  const stop = (env, cwd) => {
+    removeGateState(fx.sid);
+    return fx.stop({ HERDR_ENV: "1", HERDR_ORG_ROOT: root, ...(env || {}) }, undefined, cwd);
+  };
+  const today = (env) => {
+    const r = stop({ HERDR_ENV: undefined, HERDR_ORG_ROOT: undefined, ...(env || {}) });
+    assert.equal(r.code, 2);
+    return r.err;
+  };
+  const session = (sid = fx.sid) => ["2026-12-27T09:00:00Z", `session: ${sid} name=lane cwd=/x`];
+  return { ...fx, root, todos, todo, stop, today, session };
+}
+
+test("#85 a [DONE], [BLOCKER] or [INCIDENT] on the session's own todo after the last commit passes without a FINAL, in both report modes", (t) => {
+  for (const mark of ["DONE", "BLOCKER", "INCIDENT"]) {
+    const fx = herdrFixture(t, `board-${mark}`);
+    fx.todo("lane-a", [fx.session(), ["2026-12-27T10:05:00Z", `**[${mark}]** the report`]]);
+    for (const env of [{}, { SKYLINE_LOOP_REPORT: "chat" }]) {
+      const r = fx.stop(env);
+      assert.equal(r.code, 0, `${mark}: ${r.err}`);
+      assert.equal(r.err, "");
+    }
+  }
+});
+
+test("#85 the marker starts a line and may carry a suffix; a mention in prose does not count", (t) => {
+  const fx = herdrFixture(t, "board-marker");
+  const withReport = (text) => {
+    fx.todo("lane-a", [fx.session(), ["2026-12-27T10:05:00Z", text]]);
+    return fx.stop();
+  };
+  for (const text of ["**[DONE r2]** the report", "[DONE, correction] the report", "[BLOCKER] stuck", "a first line\n**[DONE]** the report"]) {
+    assert.equal(withReport(text).code, 0, text);
+  }
+  const today = fx.today();
+  for (const text of ["the [DONE] comes later", "> **[DONE]** quoted", "**[PHASE 1 DONE]** milestone", "**[DONE-PRE]** draft"]) {
+    const r = withReport(text);
+    assert.equal(r.code, 2, text);
+    assert.equal(r.err, today + ACCEPTED_NOTE("lane-a"), text);
+  }
+});
+
+test("#85 a [DONE] in the same second as the commit counts (the board has no milliseconds)", (t) => {
+  const fx = herdrFixture(t, "board-second");
+  fx.todo("lane-a", [fx.session(), ["2026-12-27T10:00:00Z", "**[DONE]** the report"]]);
+  assert.equal(fx.stop().code, 0);
+});
+
+test("#85 a [DONE] older than the last commit blocks and names the todo; a new one passes", (t) => {
+  const fx = herdrFixture(t, "board-stale", [commitAt("2026-12-27T09:30:00.000Z"), commitAt(COMMIT_AT)]);
+  const comments = [fx.session(), ["2026-12-27T09:59:59Z", "**[DONE]** round 1"]];
+  fx.todo("lane-a", comments);
+  const r = fx.stop();
+  assert.equal(r.code, 2);
+  assert.equal(r.err, fx.today() + ACCEPTED_NOTE("lane-a"));
+  const chat = fx.stop({ SKYLINE_LOOP_REPORT: "chat" });
+  assert.equal(chat.code, 2);
+  assert.equal(chat.err, fx.today({ SKYLINE_LOOP_REPORT: "chat" }) + ACCEPTED_NOTE("lane-a"));
+  fx.todo("lane-a", [...comments, ["2026-12-27T10:20:00Z", "**[DONE]** round 2"]]);
+  assert.equal(fx.stop().code, 0);
+});
+
+test("#85 a todo without a report comment, or a commit without a timestamp, blocks and names the todo", (t) => {
+  const plain = herdrFixture(t, "board-noreport");
+  plain.todo("lane-a", [plain.session(), ["2026-12-27T10:05:00Z", "**[PHASE 1 DONE]** milestone"]]);
+  assert.equal(plain.stop().err, plain.today() + ACCEPTED_NOTE("lane-a"));
+  const undated = herdrFixture(t, "board-undated", [commitAt()]);
+  undated.todo("lane-a", [undated.session(), ["2026-12-27T10:05:00Z", "**[DONE]** the report"]]);
+  assert.equal(undated.stop().err, undated.today() + ACCEPTED_NOTE("lane-a"));
+});
+
+test("#85 the block budget holds with a todo found: two blocks, then the gate fails open", (t) => {
+  const fx = herdrFixture(t, "board-budget");
+  fx.todo("lane-a", [fx.session()]);
+  const env = { HERDR_ENV: "1", HERDR_ORG_ROOT: fx.root, SKYLINE_LOOP_REPORT_DIR: fx.dir };
+  const codes = [1, 2, 3].map(() => runHook("stop", { transcript_path: fx.transcript, session_id: fx.sid }, env).code);
+  assert.deepEqual(codes, [2, 2, 0]);
+});
+
+test("#85 no todo of this session, HERDR_ENV not 1, or a HERDR_ORG_ROOT that is unset or relative: the block of before, byte for byte", (t) => {
+  const fx = herdrFixture(t, "board-off");
+  const today = fx.today();
+  const same = (label, env, cwd) => {
+    const r = fx.stop(env, cwd);
+    assert.equal(r.code, 2, label);
+    assert.equal(r.err, today, label);
+  };
+  same("empty board");
+  fx.todo("lane-a", [["2026-12-27T10:05:00Z", "**[DONE]** no session line"]]);
+  same("no session line");
+  fx.todo("lane-a", [["2026-12-27T10:05:00Z", "**[DONE]** x"]], `session: ${fx.sid} name=lane\n[DONE]`);
+  same("session line in the brief, not in a comment");
+  fx.todo("lane-a", [fx.session(), ["2026-12-27T10:05:00Z", "**[DONE]** the report"]]);
+  for (const value of [undefined, "", "0"]) same(`HERDR_ENV=${value}`, { HERDR_ENV: value });
+  same("HERDR_ORG_ROOT unset", { HERDR_ORG_ROOT: undefined });
+  same("HERDR_ORG_ROOT relative", { HERDR_ORG_ROOT: "org" }, fx.tmp);
+  assert.equal(fx.stop().code, 0, "control: this todo passes with both variables set");
+});
+
+test("#85 another session's [DONE] does not help, also when one id is a prefix of the other", (t) => {
+  const fx = herdrFixture(t, "board-other");
+  const today = fx.today();
+  for (const other of ["11111111-2222-3333-4444-555555555555", `${fx.sid}-2`, fx.sid.slice(0, -1)]) {
+    fx.todo("lane-b", [fx.session(other), ["2026-12-27T10:05:00Z", "**[DONE]** the report"]]);
+    const r = fx.stop();
+    assert.equal(r.code, 2, other);
+    assert.equal(r.err, today, other);
+  }
+  fx.todo("lane-a", [fx.session()]);
+  assert.equal(fx.stop().err, today + ACCEPTED_NOTE("lane-a"), "own todo, no report: lane-b does not count");
+});
+
+test("#85 a todos dir or todo that cannot be used gives the block of before, no throw", (t) => {
+  const fx = herdrFixture(t, "board-bad");
+  const today = fx.today();
+  const same = (label) => {
+    const r = fx.stop();
+    assert.equal(r.code, 2, label);
+    assert.equal(r.err, today, label);
+  };
+  const good = [fx.session(), ["2026-12-27T10:05:00Z", "**[DONE]** the report"]];
+  const file = fx.todo("lane-a", good);
+  assert.equal(fx.stop().code, 0, "control: a regular todo passes");
+
+  fs.appendFileSync(file, "x".repeat(1024 * 1024));
+  same("oversized todo");
+  const elsewhere = path.join(fx.tmp, "elsewhere.md");
+  fx.todo("lane-a", good);
+  fs.renameSync(file, elsewhere);
+  if (trySymlink(elsewhere, file)) same("symlinked todo");
+  fs.rmSync(file, { force: true });
+  fs.mkdirSync(file);
+  same("a directory named like a todo");
+  fs.rmdirSync(file);
+
+  if (POSIX_NON_ROOT) {
+    fx.todo("lane-a", good);
+    fs.chmodSync(file, 0o000);
+    same("unreadable todo");
+    fs.chmodSync(file, 0o600);
+    fs.chmodSync(fx.todos, 0o000);
+    try {
+      same("unreadable todos dir");
+    } finally {
+      fs.chmodSync(fx.todos, 0o700);
+    }
+  }
+  fs.rmSync(fx.todos, { recursive: true });
+  same("missing todos dir");
+  fs.writeFileSync(fx.todos, "not a dir");
+  same("todos is a file");
+});
+
+test("#85 the report file and the chat FINAL keep working in a herdr session with an unreported todo", (t) => {
+  const fx = herdrFixture(t, "board-final");
+  fx.todo("lane-a", [fx.session()]);
+  assert.equal(fx.stop().code, 2);
+  fx.addLive(fx.report);
+  fs.writeFileSync(fx.report, VALID_REPORT);
+  assert.equal(fx.stop().code, 0, "report file");
+  fs.rmSync(fx.report);
+  fs.appendFileSync(fx.transcript, assistantText(FINAL_ATTESTATION_TEXT) + "\n");
+  assert.equal(fx.stop().code, 0, "chat FINAL");
 });

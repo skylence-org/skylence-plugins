@@ -134,6 +134,19 @@
  *    the chat FINAL when it passes every field check (skylore 669).
  *  - Chat mode shares I2, I3, M5 and M8; I1 and the fields-missing labels
  *    (I4) are file mode only.
+ *
+ * 1.5.51 (skylence-plugins#85): HERDR BOARD REPORT, Stop only, both report
+ * modes. A dispatched herdr worker reports on its org board, not in a FINAL.
+ * With HERDR_ENV=1 and an absolute HERDR_ORG_ROOT the gate looks for the
+ * todos (`$HERDR_ORG_ROOT/todos/*.md`) that have a comment line `session:
+ * <this session_id>`, which dispatch-worker writes. It passes when a comment
+ * on one of them has a line starting with [DONE], [BLOCKER] or [INCIDENT]
+ * (`**` before it and a suffix like [DONE r2] are fine) and is not older than
+ * the last commit-shaped call of this session, so a commit after the report
+ * needs a new one. A todo without such a comment blocks as before, and the
+ * message names it. Checked after the two FINAL paths, on disk and read-only.
+ * No todo, or any error: exactly the block of before. Known limit: the gate
+ * cannot see who wrote a comment, so a marker line of the orchestrator counts.
  * Env:
  *  - SKYLINE_LOOP_REPORT = file (default, also any unknown value) | chat.
  *    chat = pre-1.5.35 behavior and messages (except the 1.5.36 not-emitted
@@ -165,9 +178,11 @@ const {
   reportPaths,
   sessionFileBase,
 } = require("./loop-report-path");
-const { scopeOf } = require("./transcript-scope");
+const { readRegularFile, scopeOf } = require("./transcript-scope");
 
 const MAX_BLOCKS = 2;
+// The largest todo seen on a real board is 230 KB.
+const MAX_TODO_BYTES = 1024 * 1024;
 
 // FINAL must COPY a live CHECKPOINT line (1.5.22+ canon), not paraphrase or
 // reconstruct one: prose that merely discusses "advisor checkpoints" (a
@@ -433,9 +448,10 @@ function transcriptText(input) {
 }
 
 // Parse the JSONL transcript (a string, or its lines already split) once;
-// invoke fn(contentBlocks, lineIndex) for every assistant message. Shared by
-// skillInvoked (looks for a Skill tool_use), attestationPresent (looks for a
-// CHECKPOINT line in text blocks) and checkpointLiveness (line order).
+// invoke fn(contentBlocks, lineIndex, entry) for every assistant message. Shared
+// by skillInvoked (looks for a Skill tool_use), attestationPresent (looks for a
+// CHECKPOINT line in text blocks), checkpointLiveness (line order) and
+// lastCommitSecond (entry timestamp).
 function forEachAssistantMessage(text, fn) {
   const lines = Array.isArray(text) ? text : String(text).trim().split("\n");
   for (let i = 0; i < lines.length; i += 1) {
@@ -447,7 +463,7 @@ function forEachAssistantMessage(text, fn) {
     }
     const msg = entry.message;
     if (entry.type === "assistant" && msg && Array.isArray(msg.content)) {
-      fn(msg.content, i);
+      fn(msg.content, i, entry);
     }
   }
 }
@@ -626,6 +642,65 @@ function commitActivityInTranscript(text) {
     }
   });
   return found;
+}
+
+// Herdr board report (#85, header). Whole seconds, the board's precision, so
+// a comment in the same second as the commit counts. NaN when the last commit
+// has no timestamp: no comment is then known to be newer.
+function lastCommitSecond(lines) {
+  let at = NaN;
+  forEachAssistantMessage(lines, (content, _i, entry) => {
+    if (content.some((b) => b.type === "tool_use" && isCommitCall(b.name, b.input))) {
+      at = Math.floor(Date.parse(entry.timestamp) / 1000);
+    }
+  });
+  return at;
+}
+
+const BOARD_REPORT_LINE = /^(?:\*\*)?\[(?:DONE|BLOCKER|INCIDENT)[\] ,]/;
+
+// The comments of a todo as `board` writes them: after the "## Comments"
+// line, each under a "### <UTC time>" heading.
+function todoComments(text) {
+  const comments = [];
+  const start = text.search(/^## Comments\s*$/m);
+  if (start === -1) return comments;
+  for (const l of text.slice(start).split("\n")) {
+    const m = /^### (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s*$/.exec(l);
+    if (m) comments.push({ at: Date.parse(m[1]) / 1000, lines: [] });
+    else if (comments.length) comments[comments.length - 1].lines.push(l);
+  }
+  return comments;
+}
+
+// { reported, slugs } for the todos that carry this session's id, or null
+// when there is none, outside a herdr org, and on any error.
+function boardReport(input, own) {
+  const root = process.env.HERDR_ORG_ROOT;
+  const sid = input.session_id;
+  if (process.env.HERDR_ENV !== "1" || !root || !path.isAbsolute(root) || typeof sid !== "string" || !sid) return null;
+  try {
+    const dir = path.join(root, "todos");
+    const isSession = (l) => l.startsWith("session: ") && l.slice(9).split(/\s/, 1)[0] === sid;
+    const commitAt = lastCommitSecond(own);
+    const slugs = [];
+    let reported = false;
+    for (const name of fs.readdirSync(dir)) {
+      if (!name.endsWith(".md")) continue;
+      const comments = todoComments(readRegularFile(path.join(dir, name), MAX_TODO_BYTES) || "");
+      if (!comments.some((c) => c.lines.some(isSession))) continue;
+      slugs.push(name.slice(0, -3));
+      if (comments.some((c) => c.at >= commitAt && c.lines.some((l) => BOARD_REPORT_LINE.test(l)))) reported = true;
+    }
+    return slugs.length ? { reported, slugs } : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function boardNote(slugs) {
+  const names = slugs.map((s) => `\`${s}\``).join(", ");
+  return ` The report is also accepted on this session's herdr board todo ${names}: a [DONE], [BLOCKER] or [INCIDENT] comment there, posted after the last commit.`;
 }
 
 // FINAL attestation: a literal CHECKPOINT line (copied, not reconstructed)
@@ -953,6 +1028,12 @@ function main() {
         process.exit(0);
       }
     }
+    // (b'') A herdr worker's report on its own board todo (#85).
+    const board = boardReport(input, own);
+    if (board && board.reported) {
+      if (perTurn) clearBlockCount(input);
+      process.exit(0);
+    }
     // (c) Genuine in-build stop, no attestation ever emitted: keep blocking.
     const n = bumpBlockCount(blockCountFile(input, perTurn));
     // Fail-open, never wedge a session: past MAX_BLOCKS in this turn, or when
@@ -962,7 +1043,8 @@ function main() {
     // The chat note only when no report-file problem is listed beside it
     // (null = chat mode / no path, absent = nothing written yet).
     const chatNote = !report || report.state === "absent" ? chatSoftNote(own) : "";
-    process.stderr.write(chatNote && !base.includes(chatNote) ? base + chatNote : base);
+    const message = chatNote && !base.includes(chatNote) ? base + chatNote : base;
+    process.stderr.write(board ? message + boardNote(board.slugs) : message);
     process.exit(2);
   }
 
