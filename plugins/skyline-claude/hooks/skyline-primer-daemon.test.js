@@ -593,7 +593,7 @@ test("differential: daemon answering, probe on -> stdout equals the 1.5.39 prime
   const env = { SKYLINE_DAEMON_PORT: String(d.port), SKYLINE_LOOP_REPORT_DIR: reports };
   const inputs = [
     { cwd: box.cwd, source: "startup" },
-    { cwd: php, session_id: "0679640f-35d5-435b-8e6a-562c61d7bf1f", source: "compact" },
+    { cwd: php, session_id: "0679640f-35d5-435b-8e6a-562c61d7bf1f", source: "clear" }, // compact differs since #83
     { cwd: repo, source: "resume" },
     { session_id: "a/b" },
   ];
