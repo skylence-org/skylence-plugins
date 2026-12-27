@@ -20,10 +20,10 @@ const VALUE_LETTERS = { grep: "efmABCdD", rg: "efmABCgtTjMrEd", git: "efmABC" };
 const VALUE_LONG =
   /^--(regexp|file|max-count|(after-|before-)?context|include|exclude(-dir|-from)?|i?glob|type(-not|-add|-clear)?|threads|max-(columns|depth|filesize)|replace|encoding|sortr?|engine|pre(-glob)?|ignore-file|label|devices|directories)$/;
 
-/** {patterns, filters, types, paths, word, dialect} or null when it is no search over files. */
+/** {patterns, filters, types, paths, word, letterCase, dialect} or null when it is no search over files. */
 function parseSearch(prog, args) {
   const kind = prog === "rg" || prog === "git" ? prog : "grep";
-  const s = { patterns: [], filters: [], types: [], paths: [], word: false };
+  const s = { patterns: [], filters: [], types: [], paths: [], word: false, letterCase: null };
   s.dialect = { rg: "extended", egrep: "extended", fgrep: "fixed" }[prog] || "basic";
   let recursive = kind !== "grep";
   let onlyWords = false;
@@ -60,12 +60,19 @@ function parseSearch(prog, args) {
       if (value === undefined) return null;
       if (/^(-v|--invert-match|-f|--file|--files|--type-list|--files-without-match)$/.test(name)) return null;
       if (name === "-L" && kind !== "rg") return null; // files without a match
+      // What the printed calls cannot say: whole lines, and git's boolean patterns.
+      if (/^(-x|--line-regexp|--and|--or|--not)$/.test(name)) return null;
+      if (/^(-T|--type-not)$/.test(name) && kind === "rg") return null; // an excluded language
       // Encoding and replacement; whoever writes them often means grep -E / -r.
       if (/^-[Er]$/.test(name) && kind === "rg") return null;
       if (/^(-e|--regexp)$/.test(name)) s.patterns.push(value);
       else if (/^(-g|--i?glob|--include)$/.test(name)) s.filters.push(value);
+      else if (name === "--exclude") s.filters.push("!" + value);
       else if (/^(-t|--type)$/.test(name)) s.types.push(value);
       else if (/^(-w|--word-regexp)$/.test(name)) s.word = true;
+      else if (/^(-i|--ignore-case)$/.test(name) || (name === "-y" && kind === "grep")) s.letterCase = "ignore_case";
+      else if (/^(-S|--smart-case)$/.test(name) && kind === "rg") s.letterCase = "case_smart";
+      else if (/^(-s|--case-sensitive)$/.test(name) && kind === "rg") s.letterCase = null; // the last one wins
       else if (/^(-F|--fixed-strings)$/.test(name)) s.dialect = "fixed";
       else if (kind !== "rg" && /^(-[EP]|--(extended|perl)-regexp)$/.test(name)) s.dialect = "extended";
       else if (/^(-[rR]|--(dereference-)?recursive)$/.test(name)) recursive = true;
@@ -127,11 +134,12 @@ function identifiersOf({ patterns, dialect, word }) {
 
 // --- the language and one file of it ---------------------------------------
 
+const JS_EXTENSIONS = ["ts", "tsx", "js", "jsx", "mjs", "cjs"];
 const MANIFESTS = [
   ["Cargo.toml", ["rs"]],
   ["go.mod", ["go"]],
   ["composer.json", ["php"]],
-  ["package.json", ["ts", "tsx", "js", "jsx", "mjs", "cjs"]],
+  ["package.json", JS_EXTENSIONS],
   ["pyproject.toml", ["py"]],
 ];
 // rg / grep type names that are not the extension itself.
@@ -150,15 +158,21 @@ const SKIPPED_DIRS = new Set(["vendor", "node_modules", "target"]);
 const WALK_MAX_ENTRIES = 2000;
 
 const extensionOf = (file) => path.extname(file).slice(1);
+const languageOf = (extension) => (JS_EXTENSIONS.includes(extension) ? "js" : extension);
+
+function globExtensions(glob) {
+  const m = /\.(?:\{([^{}]+)\}|(\w+))$/.exec(glob);
+  return m ? (m[1] || m[2]).split(",") : [];
+}
 
 function filterExtensions({ filters, types }) {
-  const fromGlobs = filters
-    .filter((g) => !g.startsWith("!"))
-    .flatMap((g) => {
-      const m = /\.(?:\{([^{}]+)\}|(\w+))$/.exec(g);
-      return m ? (m[1] || m[2]).split(",") : [];
-    });
+  const fromGlobs = filters.filter((g) => !g.startsWith("!")).flatMap(globExtensions);
   return fromGlobs.concat(types.flatMap((t) => TYPE_EXTENSIONS[t] || [t]));
+}
+
+/** Extensions a filter such as !*.rs takes out as a whole; !*.test.rs does not. */
+function excludedExtensions({ filters }) {
+  return filters.filter((g) => /^!(.*\/)?\*\.[^.]*$/.test(g)).flatMap(globExtensions);
 }
 
 /** Extensions of the nearest manifest at or above dir, up to the repo root. */
@@ -186,14 +200,23 @@ function findFile(dir, extensions) {
   return null;
 }
 
-/** An existing file of the searched language, or null. */
-function sampleFile(search, target) {
-  const isFile = fs.statSync(target).isFile();
-  let extensions = isFile ? [extensionOf(target)] : filterExtensions(search);
-  if (!extensions.length) extensions = manifestExtensions(target);
-  extensions = extensions.filter((e) => e && !targetsNonCode("." + e));
-  if (!extensions.length) return null;
-  return isFile ? target : findFile(target, extensions);
+/**
+ * An existing file of the searched language, or null. Null too when the paths or
+ * the filters lead to several languages, or a directory to none that is known.
+ */
+function sampleFile(search, targets) {
+  const isFile = (t) => fs.statSync(t).isFile();
+  const covered = targets.map((t) => {
+    let extensions = isFile(t) ? [extensionOf(t)] : filterExtensions(search);
+    if (!extensions.length) extensions = manifestExtensions(t);
+    return extensions.filter((e) => e && !targetsNonCode("." + e));
+  });
+  // A file that holds no code, such as Cargo.toml, says nothing about the language.
+  if (!covered[0].length || covered.some((e, i) => !e.length && !isFile(targets[i]))) return null;
+  if (new Set(covered.flat().map(languageOf)).size !== 1) return null;
+  const excluded = excludedExtensions(search);
+  if (covered.flat().some((e) => excluded.includes(e))) return null;
+  return isFile(targets[0]) ? targets[0] : findFile(targets[0], covered[0]);
 }
 
 // --- the line --------------------------------------------------------------
@@ -232,19 +255,23 @@ function steerFor({ prog, args, fed, scope }) {
   if (!ids) return null;
   const targets = search.paths.map((p) => resolveFrom(dir, p));
   if (!targets.every((t) => t && fs.existsSync(t))) return null;
-  const file = sampleFile(search, targets[0]);
+  const file = sampleFile(search, targets);
   if (!file) return null;
   // Several paths: the text search covers their common directory.
   let where = targets[0];
   while (!targets.every((t) => t === where || t.startsWith(path.join(where, path.sep)))) where = path.dirname(where);
-  return { file, names: ids.names, pattern: ids.pattern, path: where };
+  // The case and word flags of the original, under skyline grep's names.
+  const flags = {};
+  if (search.letterCase) flags[search.letterCase] = true;
+  if (search.word) flags.word = true;
+  return { file, names: ids.names, pattern: ids.pattern, path: where, flags };
 }
 
 /**
  * programs: stagePrograms() of skyline-enforce.js, whose scope.dir starts as the
- * session cwd. Returns {file, names, pattern, path, rest} for the first stage
- * that searches files for identifiers, or null. rest: the line runs something
- * besides cd and that search.
+ * session cwd. Returns {file, names, pattern, path, flags, rest} for the first
+ * stage that searches files for identifiers, or null. rest: the line runs
+ * something besides cd and that search.
  */
 function findSymbolSearch(programs) {
   let steer = null;

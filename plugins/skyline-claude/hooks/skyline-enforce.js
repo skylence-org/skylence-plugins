@@ -796,7 +796,11 @@ function* stagePrograms(command, scope = {}, fed = false, depth = 0) {
       yield* stagePrograms(payload, { ...scope }, fed, depth + 1);
       continue;
     }
-    if (i >= tokens.length) continue;
+    if (i >= tokens.length) {
+      // Assignments only. N=$(make) still runs something: a program without a name.
+      if (tokens.length) yield { prog: "", args: [], fed, scope };
+      continue;
+    }
     const prog = path.basename(unquote(tokens[i]));
     // eval re-parses its arguments as one command line.
     if (prog === "eval") {
@@ -807,6 +811,7 @@ function* stagePrograms(command, scope = {}, fed = false, depth = 0) {
     // so recurse into it rather than miss the most common recovery shape.
     // The -c may sit in a flag cluster (-lc); the first operand ends the flags.
     if (/^(sh|bash|zsh|dash)$/.test(prog)) {
+      let line = null; // the command line after -c
       for (let j = i + 1; j < tokens.length; j++) {
         const t = unquote(tokens[j]);
         if (/^[-+][oO]$/.test(t)) {
@@ -815,11 +820,15 @@ function* stagePrograms(command, scope = {}, fed = false, depth = 0) {
         }
         if (t === "--" || !t.startsWith("-")) break;
         if (SHELL_C_CLUSTER.test(t)) {
-          if (tokens[j + 1] != null) yield* stagePrograms(unquote(tokens[j + 1]), { ...scope }, fed, depth + 1);
+          line = tokens[j + 1];
           break;
         }
       }
-      continue;
+      if (line != null) {
+        yield* stagePrograms(unquote(line), { ...scope }, fed, depth + 1);
+        continue;
+      }
+      // Without -c the shell runs a script or its stdin: a program like any other.
     }
     yield { prog, args: tokens.slice(i + 1).map(unquote), fed, scope };
   }
@@ -1354,9 +1363,12 @@ function agentCanReachSkyline(input) {
   return { reachable: false, reason: `subagent ${type} has no skyline tools` };
 }
 
-// {file, names, pattern, path, rest} for a line that searches code for symbols
+// {file, names, pattern, path, flags, rest} for a line that searches code for symbols
 // in a language the daemon serves, else null; see symbol-steer.js.
 async function symbolSteer(command, cwd) {
+  // A cd after an open parenthesis or a backtick may belong to a child shell; the
+  // stages do not show where that shell ends, so the directory is unknown.
+  if (/[(`][\s\S]*\b(cd|pushd|popd)\b/.test(command)) return null;
   let steer = null;
   try {
     steer = findSymbolSearch(stagePrograms(command, { dir: path.resolve(cwd) }));
@@ -1368,14 +1380,14 @@ async function symbolSteer(command, cwd) {
   return (await daemonServes(steer.file, { host: DAEMON_HOST, port: DAEMON_PORT, bearer })) ? steer : null;
 }
 
-function steerText({ file, names, pattern, path: where, rest }, nativeLabel) {
+function steerText({ file, names, pattern, path: where, flags, rest }, nativeLabel) {
   const [name, ...others] = names;
   const more = others.length ? ` Same calls for ${others.map((n) => JSON.stringify(n)).join(", ")}.` : "";
   return (
     `Use ${fmtCall("symbols", { path: file, query: name })} to find the declaration, ` +
     `then references({path, line, symbol:${JSON.stringify(name)}}) at the path:line it returns for every use, ` +
     `or definition(...) at a use, instead of ${nativeLabel}.${more}` +
-    ` Text search instead: ${fmtCall("grep", { pattern, path: where })}.` +
+    ` Text search instead: ${fmtCall("grep", { pattern, path: where, ...flags })}.` +
     (rest ? " Run the rest of the line on its own." : "")
   );
 }

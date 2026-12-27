@@ -131,11 +131,12 @@ function refuse(daemon, command, { session = "s" + ++sessions, menu = false, env
 const inRepo = (command) => command.replaceAll("<REPO>", repo);
 const reminderMarker = (session) => path.join(tmp, "markers", "skyline-enforce-reminder-" + session + ".marker");
 
-function assertSteered(r, { file, name, pattern, where }) {
+function assertSteered(r, { file, name, pattern, where, flags = "" }) {
   assert.equal(r.status, 2, r.stderr);
   const lead = "Use symbols({path:" + JSON.stringify(path.join(repo, file)) + ', query:"' + name + '"}) to find the declaration, ';
   assert.ok(r.stderr.startsWith(lead), "leads with symbols; stderr was: " + r.stderr);
-  const grep = "Text search instead: grep({pattern:" + JSON.stringify(pattern) + ", path:" + JSON.stringify(path.join(repo, where)) + "}).";
+  const args = "pattern:" + JSON.stringify(pattern) + ", path:" + JSON.stringify(path.join(repo, where)) + flags;
+  const grep = "Text search instead: grep({" + args + "}).";
   assert.ok(r.stderr.includes(grep), "grep second; stderr was: " + r.stderr);
   assert.ok(!r.stderr.includes('sh","-c"'), "no run call with the whole line");
   assert.ok(!r.stderr.includes("Symbol hunt?"), "no symbol-hunt sentence");
@@ -194,6 +195,7 @@ test("#94 the Go line leads with symbols when the daemon serves Go", async () =>
     file: "go/order.go",
     name: "ConsumedQuantity",
     pattern: "ConsumedQuantity",
+    flags: ", word:true",
     where: "go",
   });
 });
@@ -206,7 +208,7 @@ test("#94 other spellings of the same search are steered", async () => {
     ["grep -rne transition_to -e format_reference rust 2>/dev/null | head", steer("transition_to", "transition_to|format_reference")],
     ["rg '^fn weigh\\b' rust | head", steer("weigh", "^fn weigh\\b")],
     ["grep -rn 'weigh(' rust | head", steer("weigh", "weigh\\(")],
-    ["grep -rnwF weigh rust | head", steer("weigh", "weigh")],
+    ["grep -rnwF weigh rust | head", { ...steer("weigh", "weigh"), flags: ", word:true" }],
     ["git -C rust grep -n transition_to | head", steer("transition_to", "transition_to")],
     ["rg -trust transition_to | head", steer("transition_to", "transition_to", "")],
     ["rg -g '*.{rs,toml}' transition_to . | head", steer("transition_to", "transition_to", "")],
@@ -264,6 +266,93 @@ test("#94 not steered, and the daemon is not asked", async () => {
   for (const [label, command] of Object.entries(cases)) assertUsual(await refuse(d, command), label);
   assert.equal(d.posts().length, 0, "no MCP request: " + JSON.stringify(d.posts()));
 });
+
+// Review of #95: a call or a sentence that is wrong is worse than the usual text.
+
+test("#94 a cd in a child shell keeps the usual text (I1)", async () => {
+  const d = await stubDaemon({ serves: ["rs"] });
+  const cases = [
+    "cd rust; N=$(cd crates && rg -l transition_to . | wc -l); echo $N",
+    "cd rust; N=`cd crates && rg -l transition_to . | wc -l`; echo $N",
+    "cd rust; N=$( pushd crates && rg -l transition_to . | wc -l); echo $N",
+    "N=$(ls; cd rust && ls | head -1); rg -n transition_to . --type rust",
+    "(ls; cd rust; ls); rg -n transition_to . --type rust | head",
+    "diff <(cd rust && ls) x.txt; rg -n transition_to . --type rust | head",
+  ];
+  for (const command of cases) assertUsual(await refuse(d, command), command);
+  const r = await refuse(d, "cd rust && N=$(git rev-parse HEAD); rg -n transition_to crates | head");
+  assertSteered(r, { file: RUST_FILE, name: "transition_to", pattern: "transition_to", where: "rust/crates" });
+});
+
+test("#94 the printed grep keeps the case and word flags (I2)", async () => {
+  const d = await stubDaemon({ serves: ["rs"] });
+  const cases = {
+    "rg -n transition_to rust | head": "",
+    "rg -i transition_to rust | head": ", ignore_case:true",
+    "grep -rni transition_to rust | head": ", ignore_case:true",
+    "git grep --ignore-case transition_to rust | head": ", ignore_case:true",
+    "rg -S transition_to rust | head": ", case_smart:true",
+    "rg --smart-case transition_to rust | head": ", case_smart:true",
+    "rg -w weigh rust | head": ", word:true",
+    "grep -rnwi weigh rust | head": ", ignore_case:true, word:true",
+    "rg -i -S transition_to rust | head": ", case_smart:true",
+    "rg -i -s transition_to rust | head": "",
+    "grep -rns transition_to rust | head": "",
+  };
+  for (const [command, flags] of Object.entries(cases)) {
+    const name = command.includes("weigh") ? "weigh" : "transition_to";
+    assertSteered(await refuse(d, command), { file: RUST_FILE, name, pattern: name, where: "rust", flags });
+  }
+  assertUsual(await refuse(d, "rg -x transition_to rust | head"), "-x has no counterpart");
+});
+
+test("#94 a script and an assignment count as the rest of the line (I3)", async () => {
+  const d = await stubDaemon({ serves: ["rs"] });
+  for (const other of ["bash build.sh > out.txt", "sh -e ./build.sh", "bash < build.sh", "N=$(make)"]) {
+    const r = await refuse(d, other + "; rg -n transition_to rust 2>/dev/null");
+    assertSteered(r, { file: RUST_FILE, name: "transition_to", pattern: "transition_to", where: "rust" });
+    assert.ok(r.stderr.includes(" Run the rest of the line on its own."), other + "\n" + r.stderr);
+  }
+});
+
+test("#94 paths or filters of several languages keep the usual text, of one language they do not (M3)", async () => {
+  const d = await stubDaemon({ serves: ["rs", "php"] });
+  const several = [
+    "rg transition_to php rust | head",
+    "rg transition_to rust php | head",
+    "rg transition_to php/app/Weighting.php rust | head",
+    "rg transition_to rust docs | head", // docs: no manifest, language unknown
+    "rg -trust -tphp transition_to . | head",
+    "grep -rn --include='*.{rs,php}' transition_to . | head",
+  ];
+  for (const command of several) assertUsual(await refuse(d, command), command);
+  const one = [
+    ["rg transition_to rust/crates rust/crates/core | head", "rust/crates"],
+    ["rg transition_to rust/crates/core/src/lib.rs rust | head", "rust"],
+    ["rg -trust transition_to rust docs | head", ""],
+  ];
+  for (const [command, where] of one) {
+    assertSteered(await refuse(d, command), { file: RUST_FILE, name: "transition_to", pattern: "transition_to", where });
+  }
+});
+
+test("#94 an excluded language and git grep's boolean operators keep the usual text (M4)", async () => {
+  const d = await stubDaemon({ serves: ["rs"] });
+  const cases = [
+    "rg -Trust transition_to rust | head",
+    "rg --type-not rust transition_to rust | head",
+    "rg --type-not=rust transition_to rust | head",
+    "rg -g '!*.rs' transition_to rust | head",
+    "grep -rn --exclude='*.rs' transition_to rust | head",
+    "git grep -e transition_to --and --not -e format_reference -- rust | head",
+    "git grep -e transition_to --or -e format_reference -- rust | head",
+    "git grep --not -e transition_to -- rust | head",
+  ];
+  for (const command of cases) assertUsual(await refuse(d, command), command);
+  const r = await refuse(d, "rg -g '!*.test.rs' -g '!**/bench/**' transition_to rust | head");
+  assertSteered(r, { file: RUST_FILE, name: "transition_to", pattern: "transition_to", where: "rust" });
+});
+
 
 test("#94 no language server answer keeps the usual text, exit 2, within 1.5 s", async () => {
   const usual = (await refuse(await stubDaemon(), inRepo(RUST))).stderr;
