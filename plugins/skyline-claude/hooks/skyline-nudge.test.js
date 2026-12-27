@@ -221,3 +221,20 @@ test("hooks.json PreToolUse matcher for this hook fires on the live grep tool na
     `matcher ${nudgeEntry.matcher} must NOT match the pre-v1.1.0 stale form (a revert must be caught)`
   );
 });
+
+test("#83 fires 1 to 3 count and log; from fire 4 on neither the counter nor the log is written", () => {
+  const tmp = freshTmp();
+  const call = () => run(input({ pattern: "fooBar", session_id: "cap-writes" }), { TMPDIR: tmp });
+  const state = () => fs.readdirSync(tmp).sort().map((n) => [n, fs.readFileSync(path.join(tmp, n), "utf8")]);
+  for (let i = 1; i <= 3; i += 1) assert.ok(outContext(call()), `fire ${i} nudges`);
+  const after3 = state();
+  assert.deepEqual(after3.map(([n]) => n), ["skyline-nudge-cap-writes.n", "skyline-nudge-fires.jsonl"]);
+  assert.equal(after3[0][1], "3");
+  assert.deepEqual(after3[1][1].trim().split("\n").map((l) => JSON.parse(l).fire_n), [1, 2, 3]);
+  for (let i = 4; i <= 5; i += 1) {
+    const r = call();
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""], `fire ${i} is silent`);
+    assert.deepEqual(state(), after3, `fire ${i} writes nothing`);
+  }
+  fs.rmSync(tmp, { recursive: true, force: true });
+});

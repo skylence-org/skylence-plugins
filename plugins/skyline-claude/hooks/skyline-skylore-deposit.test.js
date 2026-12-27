@@ -162,7 +162,7 @@ function toolUse(name, input = {}) {
   return { type: "assistant", message: { content: [{ type: "tool_use", name, input }] } };
 }
 
-test("Q5: an assistant lore_mark / lore_supersede tool_use in the transcript answers the check: no block, marker not taken", (t) => {
+test("Q5: an assistant lore_mark / lore_supersede tool_use in the transcript answers the check: no block, marker taken (#83)", (t) => {
   for (const name of ["mcp__skyline__lore_mark", "mcp__plugin_skyline-claude_skyline__lore_supersede"]) {
     const fx = qFixture(t, "lore");
     const sess = qlrSess(`lore-${name.length}`);
@@ -170,7 +170,7 @@ test("Q5: an assistant lore_mark / lore_supersede tool_use in the transcript ans
     const r = runQ(fx, sess);
     assert.equal(r.status, 0);
     assert.equal(r.out, "", `${name}: silent`);
-    assert.equal(fs.existsSync(markerPath(fx.sessionId)), false, "no marker taken by a silent pass");
+    assert.equal(fs.existsSync(markerPath(fx.sessionId)), true, "the answer takes the marker");
   }
 });
 
@@ -471,4 +471,36 @@ test("I3 fork: a lore_mark inherited from the fork parent does not answer the ch
   const orphan = qFixture(t, "fork-orphan");
   forkTranscript(orphan, { parent: false });
   assert.equal(runQ(orphan, qlrSess("fork-orphan")).out, "", "parent transcript missing: no scoping (pre-1.5.38 behaviour)");
+});
+
+// --- #83: an answered session takes the once-marker --------------------------
+
+test("#83 after an answer (lore call or skylore line) later Stops read no transcript: one that would block stays silent", (t) => {
+  for (const how of ["lore", "line"]) {
+    const fx = qFixture(t, `answered-${how}`);
+    const sess = qlrSess(`answered-${how}`);
+    if (how === "lore") fs.writeFileSync(fx.transcript, jsonl([toolUse("mcp__skyline__lore_mark", { body: "x" })]));
+    else fs.writeFileSync(fx.paths.final, "# feature-loop FINAL\nloop-report: v1\nskylore: nothing durable\n");
+    assert.equal(runQ(fx, sess).out, "", `${how}: answered`);
+    // No answer is left to find: without the marker this Stop blocks.
+    fs.writeFileSync(fx.transcript, "");
+    fs.rmSync(fx.paths.final, { force: true });
+    assert.equal(runQ(fx, sess).out, "", `${how}: second Stop`);
+    fs.rmSync(markerPath(fx.sessionId));
+    assert.equal(runQ(fx, sess).block.decision, "block", `${how}: control, the same Stop blocks without the marker`);
+  }
+});
+
+test("#83 a marker that cannot be written is ignored: an answered Stop stays silent, exit 0", (t) => {
+  const fx = qFixture(t, "answered-unwritable");
+  fs.writeFileSync(fx.transcript, jsonl([toolUse("mcp__skyline__lore_mark", { body: "x" })]));
+  const gone = path.join(fx.tmp, "no-such-tmp");
+  const env = { ...process.env, SKYLINE_LOOP_REPORT_DIR: fx.dir, TMPDIR: gone, TMP: gone, TEMP: gone };
+  delete env.SKYLINE_LOOP_REPORT;
+  const r = spawnSync(process.execPath, [HOOK], {
+    encoding: "utf8",
+    env,
+    input: JSON.stringify({ session_id: fx.sessionId, transcript_path: fx.transcript }),
+  });
+  assert.deepEqual([r.status, r.stdout, r.stderr], [0, "", ""]);
 });

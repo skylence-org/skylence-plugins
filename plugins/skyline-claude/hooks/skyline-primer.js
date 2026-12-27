@@ -7,6 +7,9 @@
  * report files (loopReportBlock), on every SessionStart source.
  * 1.5.40: one bounded daemon probe adds a one-line hint when no skyline
  * daemon answers (probeDaemon); SKYLINE_PRIMER_NO_DAEMON_CHECK=1 skips it.
+ * 1.5.52 (skylence-plugins#83): source "compact" leaves out FOCUS_LICENSE,
+ * LORE_CONTEXT and the skyrift fan-out hint; skyline-regate.js runs beside it
+ * there and names lore_recall. skyrift is looked up on PATH, never run.
  * Fail-open on any error/parse/fs: exit 0, no output.
  */
 
@@ -100,16 +103,22 @@ function inSkyriftWorkspace(dir) {
   return false;
 }
 
+// An executable `skyrift` on PATH; nothing is spawned (#83).
 function skyriftAvailable() {
-  try {
-    const r = spawnSync("skyrift", ["--version"], {
-      encoding: "utf8",
-      timeout: 500,
-    });
-    return r.status === 0;
-  } catch (_e) {
-    return false;
+  const exts = process.platform === "win32" ? (process.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";") : [""];
+  for (const dir of (process.env.PATH || "").split(path.delimiter)) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const f = path.join(dir, "skyrift" + ext);
+      try {
+        fs.accessSync(f, fs.constants.X_OK);
+        if (fs.statSync(f).isFile()) return true;
+      } catch (_e) {
+        /* not here: next candidate */
+      }
+    }
   }
+  return false;
 }
 
 // The skylore bank is operator-wide, not per-project, so this fires regardless
@@ -138,7 +147,7 @@ const ABS_PATH_FACT =
   "The skyline daemon runs with cwd /; pass absolute paths to every skyline tool (never a bare \".\"). A relative path resolves against / and the tool rejects or misresolves it.";
 
 // #411 scope (e): license the agent to ignore harness task-tracker nags on
-// linear jobs. Always emitted (must appear in every rendered sample).
+// linear jobs. Emitted on every source but compact (#83).
 const FOCUS_LICENSE =
   "Harness task-tracker reminders are noise on linear single-feature jobs " +
   String.fromCharCode(0x2014) +
@@ -474,10 +483,12 @@ process.stdin.on("data", (d) => (buf += d));
 process.stdin.on("end", () => {
   let cwd = "";
   let sessionId;
+  let compact = false;
   try {
     const input = JSON.parse(buf || "{}");
     cwd = input.cwd == null ? "" : String(input.cwd);
     sessionId = input.session_id;
+    compact = input.source === "compact";
   } catch (_e) {
     process.exit(0); // malformed => silent exit 0
   }
@@ -498,14 +509,14 @@ process.stdin.on("end", () => {
     context = context ? context + "\n\n" + blueprintLine : blueprintLine;
   }
 
-  if (hasLoreBank()) {
+  if (!compact && hasLoreBank()) {
     context = context ? context + "\n\n" + LORE_CONTEXT : LORE_CONTEXT;
   }
 
   // #411 + scope (e): ONE orientation message. Environment facts front-loaded,
   // then the (unchanged) language + skylore steer assembled above. ABS_PATH_FACT
-  // and FOCUS_LICENSE are unconditional, so there is always output on a valid
-  // payload (malformed stdin still exits 0 silently above).
+  // is unconditional (FOCUS_LICENSE is left out on compact only), so there is
+  // always output on a valid payload (malformed stdin exits 0 silently above).
   // Haiku bench 2026-07-26 (skylore 61/62): small models cannot construct the
   // absolute path from the abstract rule alone and read a wrong-base zero-match
   // as proof of absence. When the harness supplies cwd, name the CONCRETE root
@@ -519,7 +530,8 @@ process.stdin.on("end", () => {
       JSON.stringify(cwd) +
       ' on the call. On "No matches found." check the "(searched ...)" line first: if it is not this root, fix the path - never conclude a file is absent from a wrong-base search.'
     : ABS_PATH_FACT;
-  const parts = [absFact, FOCUS_LICENSE];
+  const parts = compact ? [absFact] : [absFact, FOCUS_LICENSE];
+  const hintAt = parts.length;
   // projectDir already computed above for stack detection.
   // #415 F1: assert git-lessness only for a KNOWN location with no .git up
   // the whole ancestor chain; an unknown location says nothing rather than
@@ -532,7 +544,7 @@ process.stdin.on("end", () => {
   // in a git source where skyrift is installed, a fan-out hint. Exclusive.
   if (inSkyriftWorkspace(projectDir)) {
     parts.push(SKYRIFT_WORKSPACE_FACT);
-  } else if (!gitless && projectDir && skyriftAvailable()) {
+  } else if (!compact && !gitless && projectDir && skyriftAvailable()) {
     parts.push(SKYRIFT_FANOUT_HINT);
   }
   if (context) {
@@ -544,9 +556,9 @@ process.stdin.on("end", () => {
     parts.push(reportBlock);
   }
   // 1.5.40 (binary-skyline#1121): one bounded daemon probe. Its hint, when
-  // there is one, is its own part right after FOCUS_LICENSE (the front-loaded
-  // environment facts), so the context still starts with ABS_PATH_FACT.
-  emitWithDaemonCheck(parts);
+  // there is one, is its own part right after the front-loaded parts above, so
+  // the context still starts with ABS_PATH_FACT.
+  emitWithDaemonCheck(parts, hintAt);
 });
 
 function writeContext(parts, exitAfter) {
@@ -569,7 +581,7 @@ function writeContext(parts, exitAfter) {
   process.stdout.write(out, () => process.exit(0));
 }
 
-function emitWithDaemonCheck(parts) {
+function emitWithDaemonCheck(parts, hintAt) {
   if (process.env.SKYLINE_PRIMER_NO_DAEMON_CHECK === "1") {
     writeContext(parts, false);
     return;
@@ -584,7 +596,7 @@ function emitWithDaemonCheck(parts) {
       } catch (_e) {
         hint = "";
       }
-      writeContext(hint ? [...parts.slice(0, 2), hint, ...parts.slice(2)] : parts, true);
+      writeContext(hint ? [...parts.slice(0, hintAt), hint, ...parts.slice(hintAt)] : parts, true);
     });
   } catch (_e) {
     // (d) the probe could not run (unusable port, a host that is neither an

@@ -1345,6 +1345,11 @@ async function main() {
   const input = await readToolInput();
   const ti = input.tool_input || input.toolInput || input || {};
   const command = MODE === "bash" ? String(ti.command || "") : "";
+  if (MODE === "bash" && isSubThreshold(command)) {
+    // size threshold: skip the nudge entirely for trivial commands, before
+    // projectRoot (outside a repo it spawns git, #83)
+    process.exit(0);
+  }
   const cwd = input.cwd ? String(input.cwd) : process.cwd();
   const root = projectRoot(input);
   const composer = hasComposer(cwd) || hasComposer(root);
@@ -1389,11 +1394,6 @@ async function main() {
   let huntLang = "generic";
   if (isSymHunt) {
     huntLang = routeLang(trimmedP, glob, cwd);
-  }
-
-  if (MODE === "bash" && isSubThreshold(command)) {
-    // size threshold: skip the nudge entirely for trivial commands
-    process.exit(0);
   }
 
   // Daemon lifecycle pass-through: never redirect the command that would

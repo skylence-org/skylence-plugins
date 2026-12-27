@@ -605,7 +605,7 @@ test("Q6 differential: SKYLINE_LOOP_REPORT=chat output equals the 1.5.36 primer 
   t.after(() => cleanup(php));
   for (const input of [
     { cwd: os.tmpdir(), session_id: UUID, source: "startup" },
-    { cwd: php, session_id: UUID, source: "compact" },
+    { cwd: php, session_id: UUID, source: "clear" }, // compact differs since #83
     { cwd: php, session_id: "a/b", source: "resume" },
     { session_id: UUID },
   ]) {
@@ -651,4 +651,110 @@ test("M3: SessionStart prunes other sessions' old headered debug/review/stub rep
     fs.readdirSync(dir).sort(),
     ["README.md", "old-headerless.review.md", "recent.debug.md", `${UUID}.debug.md`, `${UUID}.md`, `${UUID}.review.md`].sort()
   );
+});
+
+// --- #83: skyrift found on PATH without a spawn, and a shorter compact primer --
+
+// The primer and its helper as they were before #83 (origin/main 80f736e).
+function hookBefore83(t) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "primer-before83-"));
+  t.after(() => cleanup(d));
+  for (const f of ["skyline-primer.js", "loop-report-path.js"]) {
+    const res = spawnSync("git", ["show", `80f736e:plugins/skyline-claude/hooks/${f}`], { cwd: __dirname, encoding: "utf8" });
+    if (res.status !== 0 || !res.stdout) return null;
+    fs.writeFileSync(path.join(d, f), res.stdout);
+  }
+  return path.join(d, "skyline-primer.js");
+}
+
+// A skyrift that leaves a trace when it is run.
+function tracedSkyrift(t) {
+  const dir = fakeSkyriftBin();
+  t.after(() => cleanup(dir));
+  const trace = path.join(dir, "skyrift-was-run");
+  fs.writeFileSync(path.join(dir, "skyrift"), `#!/bin/sh\n: > '${trace}'\necho 'skyrift 0.1.0'\n`);
+  return { trace, PATH: dir + path.delimiter + process.env.PATH };
+}
+
+function primerInputs(t) {
+  const src = gitDir();
+  const php = gitDir();
+  fs.writeFileSync(path.join(php, "composer.json"), '{"require":{"laravel/framework":"*"}}');
+  const ws = skyriftWorkspaceDir();
+  const plain = fs.mkdtempSync(path.join(os.tmpdir(), "primer-plain-"));
+  const claude = fakeClaudeConfig(["laravel-blueprint-skill"]);
+  const bank = fakeBank();
+  t.after(() => [src, php, ws, plain, claude, bank.dir].forEach(cleanup));
+  return { src, php, ws, plain, env: { CLAUDE_PROJECT_DIR: undefined, CLAUDE_CONFIG_DIR: claude, SKYLORE_DB: bank.db } };
+}
+
+test("#83 startup, resume and clear output is byte-identical to the primer before the change", (t) => {
+  const old = hookBefore83(t);
+  if (!old) return t.skip("base commit 80f736e not in the object store");
+  const { env } = reportEnv(t);
+  const { trace, PATH } = tracedSkyrift(t);
+  const inp = primerInputs(t);
+  for (const cwd of [inp.src, inp.php, inp.ws, inp.plain, undefined]) {
+    for (const source of ["startup", "resume", "clear", undefined]) {
+      const input = { cwd, session_id: UUID, source };
+      const e = { ...env, ...inp.env, PATH };
+      const now = runEnv(input, e);
+      assert.equal(fs.existsSync(trace), false, "the new primer runs no skyrift");
+      const then = runEnv(input, e, old);
+      fs.rmSync(trace, { force: true });
+      assert.deepEqual([now.status, now.stdout, now.stderr], [then.status, then.stdout, then.stderr], JSON.stringify(input));
+      assert.equal(ctxOf(now).includes(SKYRIFT_FANOUT_LINE), cwd === inp.src || cwd === inp.php, "the fan-out hint where it belongs");
+    }
+  }
+});
+
+test("#83 compact drops the focus line, the skylore text and the fan-out hint, and keeps every other part as it was", (t) => {
+  const { env } = reportEnv(t);
+  const { trace, PATH } = tracedSkyrift(t);
+  const inp = primerInputs(t);
+  const dropped = [FOCUS_LINE, "Skyline hosts the skylore memory bank", "For isolated parallel work, `skyrift create`"];
+  const seen = new Set();
+  for (const cwd of [inp.src, inp.php, inp.ws, inp.plain]) {
+    // No daemon on port 1: the hint is one more part to keep.
+    const e = { ...env, ...inp.env, PATH, SKYLINE_PRIMER_NO_DAEMON_CHECK: undefined, SKYLINE_DAEMON_HOST: "127.0.0.1", SKYLINE_DAEMON_PORT: "1" };
+    const parts = (source) => ctxOf(runEnv({ cwd, session_id: UUID, source }, e)).split("\n\n");
+    const full = parts("startup");
+    dropped.forEach((d) => full.some((p) => p.startsWith(d)) && seen.add(d));
+    assert.deepEqual(parts("compact"), full.filter((p) => !dropped.some((d) => p.startsWith(d))), cwd);
+  }
+  assert.equal(seen.size, dropped.length, "each dropped part was in a startup primer");
+  assert.equal(fs.existsSync(trace), false, "no skyrift run");
+});
+
+test("#83 compact names each kept part: root, git-less, workspace, language, blueprint, reports, daemon hint", (t) => {
+  const { dir, env } = reportEnv(t);
+  const inp = primerInputs(t);
+  const compact = (cwd, extra) => ctxOf(runEnv({ cwd, session_id: UUID, source: "compact" }, { ...env, ...inp.env, ...extra }));
+  const php = compact(inp.php);
+  assert.ok(php.startsWith(ABS_PREFIX));
+  assert.ok(php.includes(`This session's project root is ${inp.php} - `));
+  assert.ok(php.includes(PHP_CTX));
+  assert.ok(php.includes("invoke `laravel-blueprint-skill` (Skill tool)"));
+  assert.ok(php.includes(path.join(dir, `${UUID}.md`)));
+  assert.ok(compact(inp.ws).includes(SKYRIFT_WS_LINE));
+  assert.ok(compact(inp.plain).includes(GITLESS_LINE));
+  const hinted = compact(inp.plain, { SKYLINE_PRIMER_NO_DAEMON_CHECK: undefined, SKYLINE_DAEMON_HOST: "127.0.0.1", SKYLINE_DAEMON_PORT: "1" });
+  assert.match(hinted.split("\n\n")[1], /skyline setup/, "the daemon hint follows the path fact");
+});
+
+test("#83 only an executable skyrift file on PATH counts: a directory, a plain file or an empty PATH gives no hint", (t) => {
+  if (process.platform === "win32") return t.skip("no execute bit on Windows");
+  const src = gitDir();
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "primer-nobin-"));
+  t.after(() => [src, bin].forEach(cleanup));
+  const hint = (PATH) => ctxOf(runEnv({ cwd: src, source: "startup" }, { CLAUDE_PROJECT_DIR: undefined, PATH })).includes(SKYRIFT_FANOUT_LINE);
+  const f = path.join(bin, "skyrift");
+  fs.mkdirSync(f);
+  assert.equal(hint(bin), false, "directory");
+  fs.rmdirSync(f);
+  fs.writeFileSync(f, "#!/bin/sh\n", { mode: 0o644 });
+  assert.equal(hint(bin), false, "not executable");
+  assert.equal(hint(""), false, "empty PATH");
+  fs.chmodSync(f, 0o755);
+  assert.equal(hint(`/no/such/dir${path.delimiter}${bin}`), true, "executable, second on PATH");
 });
