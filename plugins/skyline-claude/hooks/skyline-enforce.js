@@ -36,6 +36,9 @@
 //     that cannot reach the skyline tools (a subagent whose allowlist names
 //     no skyline tool, or whose tool list is unknown; a session whose skyline
 //     MCP servers were all removed). See agentCanReachSkyline.
+//   skylence-plugins#94: a refused Bash line that searches code for identifiers
+//     leads with symbols / references when the daemon serves that language.
+//     See symbol-steer.js.
 // Modes: read | edit | grep | glob | bash (unknown => exit 0)
 
 const http = require("http");
@@ -52,6 +55,7 @@ const {
   routeLang,
 } = require("./steering-detect");
 const { sessionFileBase } = require("./loop-report-path");
+const { findSymbolSearch, daemonServes } = require("./symbol-steer");
 
 const MODE = process.argv[2] || "";
 
@@ -637,7 +641,8 @@ function wrapperFlagWidth(wrapper, flag) {
 // after <<WORD up to a line equal to WORD) is data and never a stage, and so is
 // a # comment. A backslash escapes the next character, so an escaped separator
 // stays in its stage and a backslash-newline continuation joins its lines.
-function splitStages(command) {
+// pipes[n] is set true when stage n feeds stage n + 1.
+function splitStages(command, pipes = []) {
   const s = String(command || "");
   const stages = [];
   const heredocs = []; // { word, strip } read at the next newline
@@ -711,6 +716,7 @@ function splitStages(command) {
     }
     if (c === "\n") {
       stages.push(cur);
+      pipes.push(false);
       cur = "";
       ws = true;
       let pos = i + 1;
@@ -728,6 +734,7 @@ function splitStages(command) {
     }
     if (c === ";" || c === "|" || (c === "&" && s[i + 1] === "&")) {
       stages.push(cur);
+      pipes.push(c === "|" && s[i + 1] !== "|");
       cur = "";
       ws = true;
       if ((c === "|" && (s[i + 1] === "|" || s[i + 1] === "&")) || c === "&") i++;
@@ -740,13 +747,17 @@ function splitStages(command) {
   return stages;
 }
 
-// True when at least one stage of the command line, or of a payload a wrapper
-// or shell executes, runs a program that matches(program basename, its
-// arguments).
-function someProgram(command, matches, depth = 0) {
+// Every program the command line runs, a payload a wrapper or shell executes
+// included, in order: {prog (basename), args, fed, scope}. fed: a pipe feeds
+// it. scope: one object per shell, for the consumer; a child shell or env -S
+// payload starts with a copy.
+function* stagePrograms(command, scope = {}, fed = false, depth = 0) {
   const raw = String(command || "").trim();
-  if (!raw || depth > 2) return false;
-  for (const stage of splitStages(raw)) {
+  if (!raw || depth > 2) return;
+  const pipes = [];
+  const stages = splitStages(raw, pipes);
+  for (const [n, stage] of stages.entries()) {
+    if (n) fed = pipes[n - 1] || (fed && !stages[n - 1].trim()); // "a |<NL>b"
     const tokens = shellTokens(stage.trim());
     let i = 0;
     let payload = null; // a command line a wrapper executes, checked as a whole
@@ -782,20 +793,25 @@ function someProgram(command, matches, depth = 0) {
       } else break;
     }
     if (payload !== null) {
-      if (someProgram(payload, matches, depth + 1)) return true;
+      yield* stagePrograms(payload, { ...scope }, fed, depth + 1);
       continue;
     }
-    if (i >= tokens.length) continue;
+    if (i >= tokens.length) {
+      // Assignments only. N=$(make) still runs something: a program without a name.
+      if (tokens.length) yield { prog: "", args: [], fed, scope };
+      continue;
+    }
     const prog = path.basename(unquote(tokens[i]));
     // eval re-parses its arguments as one command line.
     if (prog === "eval") {
-      if (someProgram(tokens.slice(i + 1).map(unquote).join(" "), matches, depth + 1)) return true;
+      yield* stagePrograms(tokens.slice(i + 1).map(unquote).join(" "), scope, fed, depth + 1);
       continue;
     }
     // `sh -c "skyline daemon restart"` wraps the payload in one quoted token,
     // so recurse into it rather than miss the most common recovery shape.
     // The -c may sit in a flag cluster (-lc); the first operand ends the flags.
     if (/^(sh|bash|zsh|dash)$/.test(prog)) {
+      let line = null; // the command line after -c
       for (let j = i + 1; j < tokens.length; j++) {
         const t = unquote(tokens[j]);
         if (/^[-+][oO]$/.test(t)) {
@@ -804,13 +820,24 @@ function someProgram(command, matches, depth = 0) {
         }
         if (t === "--" || !t.startsWith("-")) break;
         if (SHELL_C_CLUSTER.test(t)) {
-          if (tokens[j + 1] != null && someProgram(unquote(tokens[j + 1]), matches, depth + 1)) return true;
+          line = tokens[j + 1];
           break;
         }
       }
-      continue;
+      if (line != null) {
+        yield* stagePrograms(unquote(line), { ...scope }, fed, depth + 1);
+        continue;
+      }
+      // Without -c the shell runs a script or its stdin: a program like any other.
     }
-    if (matches(prog, tokens.slice(i + 1).map(unquote))) return true;
+    yield { prog, args: tokens.slice(i + 1).map(unquote), fed, scope };
+  }
+}
+
+// True when at least one of those programs matches(basename, arguments).
+function someProgram(command, matches) {
+  for (const { prog, args } of stagePrograms(command)) {
+    if (matches(prog, args)) return true;
   }
   return false;
 }
@@ -1336,6 +1363,35 @@ function agentCanReachSkyline(input) {
   return { reachable: false, reason: `subagent ${type} has no skyline tools` };
 }
 
+// {file, names, pattern, path, flags, rest} for a line that searches code for symbols
+// in a language the daemon serves, else null; see symbol-steer.js.
+async function symbolSteer(command, cwd) {
+  // A cd after an open parenthesis or a backtick may belong to a child shell; the
+  // stages do not show where that shell ends, so the directory is unknown.
+  if (/[(`][\s\S]*\b(cd|pushd|popd)\b/.test(command)) return null;
+  let steer = null;
+  try {
+    steer = findSymbolSearch(stagePrograms(command, { dir: path.resolve(cwd) }));
+  } catch (_e) {
+    return null; // an unreadable directory, say
+  }
+  if (!steer) return null;
+  const bearer = isLoopbackHost(DAEMON_HOST) ? daemonBearer() : ""; // as probeDaemon
+  return (await daemonServes(steer.file, { host: DAEMON_HOST, port: DAEMON_PORT, bearer })) ? steer : null;
+}
+
+function steerText({ file, names, pattern, path: where, flags, rest }, nativeLabel) {
+  const [name, ...others] = names;
+  const more = others.length ? ` Same calls for ${others.map((n) => JSON.stringify(n)).join(", ")}.` : "";
+  return (
+    `Use ${fmtCall("symbols", { path: file, query: name })} to find the declaration, ` +
+    `then references({path, line, symbol:${JSON.stringify(name)}}) at the path:line it returns for every use, ` +
+    `or definition(...) at a use, instead of ${nativeLabel}.${more}` +
+    ` Text search instead: ${fmtCall("grep", { pattern, path: where, ...flags })}.` +
+    (rest ? " Run the rest of the line on its own." : "")
+  );
+}
+
 async function main() {
   const known = { read: 1, edit: 1, grep: 1, glob: 1, bash: 1 };
   if (!known[MODE]) {
@@ -1491,6 +1547,11 @@ async function main() {
 
   let outMsg = `Use ${substitute} instead of ${nativeLabel}.`;
 
+  // Symbol search (#94): lead with calls that work from a name, but only when
+  // the daemon itself says that it serves the language.
+  const symbolSearch = MODE === "bash" ? await symbolSteer(command, cwd) : null;
+  if (symbolSearch) outMsg = steerText(symbolSearch, nativeLabel);
+
   // ToolSearch menu: first denial of this agent context only (#87).
   const menuShown = menuAlreadyShown(input);
   outMsg += menuShown ? " (tool menu: see first refusal)" : " " + toolSearchLine(composer);
@@ -1499,7 +1560,7 @@ async function main() {
   // occurrence. The marker burns only when a symbol-hunt denial actually
   // fires; any other denial leaves it untouched. Subsequent denials keep
   // substitute + menu or its pointer (never the dead one-liner).
-  if ((MODE === "grep" || MODE === "bash") && isSymHunt) {
+  if ((MODE === "grep" || MODE === "bash") && isSymHunt && !symbolSearch) {
     if (isFirstReminder(input)) {
       const steer =
         huntLang === "php"
