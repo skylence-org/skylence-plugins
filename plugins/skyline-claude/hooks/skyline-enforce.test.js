@@ -96,6 +96,7 @@ const SESSIONS = [
   "sess-org-slot",
   "sess-org-refuse",
   "sess-org-menu",
+  "sess-nogit",
   ...Array.from({ length: ORG_OFF_SESSIONS }, (_, i) => `sess-org-off-${i}`),
   // no session id at all: the hook falls back to its ppid, this process
   String(process.pid),
@@ -1196,4 +1197,26 @@ test("#84 a pass-through before the first refusal leaves it the full menu", () =
     r.stderr,
     `Use git({subcommand:"diff"}) instead of Bash \`git diff | cat\`. Tools deferred? run ToolSearch("${MENU}") then retry.\n`
   );
+});
+
+test("#83 a sub-threshold command outside a repo spawns no git; a longer one still does and is refused as before", (t) => {
+  if (process.platform === "win32") return t.skip("the git stub is a shell script");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "enforce-nogit-"));
+  t.after(() => cleanup(tmp));
+  const trace = path.join(tmp, "git-was-called");
+  fs.writeFileSync(path.join(tmp, "git"), `#!/bin/sh\necho "$@" >> '${trace}'\nexit 128\n`, { mode: 0o755 });
+  const env = {
+    PATH: tmp + path.delimiter + process.env.PATH,
+    CLAUDE_PROJECT_DIR: undefined,
+    SKYLINE_PROJECT_ROOT: undefined,
+    CLAUDE_SESSION_ID: undefined,
+  };
+  const call = (command) => runHook("bash", env, { session_id: "sess-nogit", cwd: tmp, tool_input: { command } });
+  const short = call("ls");
+  assert.deepEqual([short.status, short.stdout, short.stderr], [0, "", ""]);
+  assert.equal(fs.existsSync(trace), false, "no git spawned");
+  const long = call("git diff | cat");
+  assert.equal(long.status, 2);
+  assert.match(long.stderr, /^Use git\(\{subcommand:"diff"\}\) instead of Bash `git diff \| cat`\./);
+  assert.equal(fs.readFileSync(trace, "utf8"), "rev-parse --show-toplevel\n", "the stub is the git the hook would spawn");
 });
