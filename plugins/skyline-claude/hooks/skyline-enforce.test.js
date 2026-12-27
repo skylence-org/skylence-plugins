@@ -1142,7 +1142,7 @@ for (const [label, command] of ORG_CALLS) {
 test("#84 HERDR_ENV=1: every org command of the list passes, build-slot does not", () => {
   const names =
     "board herdr dispatch-worker doorbell waker-ctl relay-ctl fleet-ctl conduct " +
-    "review-package review-gate-check integration-gate tier-gauge jev-corpus";
+    "review-package review-gate-check integration-gate tier-gauge jev-corpus lane-clean";
   for (const name of names.split(" ")) {
     const r = runHook("bash", herdrEnv("1"), bashCall("sess-org-pass", name + " --help | cat"));
     assert.equal(r.status, 0, name + "; stderr was: " + r.stderr);

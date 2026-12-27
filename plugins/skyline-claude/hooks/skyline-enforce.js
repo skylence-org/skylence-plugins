@@ -853,6 +853,7 @@ const ORG_COMMANDS = new Set([
   "integration-gate",
   "tier-gauge",
   "jev-corpus",
+  "lane-clean",
 ]);
 
 function isOrgCommand(command) {
