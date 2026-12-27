@@ -123,9 +123,8 @@ function unusedPort() {
 
 function runHook(mode, port, input, extraEnv = {}) {
   const session = `i53-${process.pid}-${Math.random().toString(36).slice(2)}`;
-  const marker = path.join(
-    os.tmpdir(),
-    `skyline-enforce-reminder-${session.replace(/[^a-z0-9_-]/gi, "_")}.marker`
+  const markers = ["reminder", "menu"].map((kind) =>
+    path.join(os.tmpdir(), `skyline-enforce-${kind}-${session.replace(/[^a-z0-9_-]/gi, "_")}.marker`)
   );
   // A token in the developer's own shell must not change what these tests see.
   const baseEnv = { ...process.env };
@@ -150,7 +149,7 @@ function runHook(mode, port, input, extraEnv = {}) {
     child.on("error", reject);
     child.on("close", (status) => {
       try {
-        fs.rmSync(marker, { force: true });
+        for (const marker of markers) fs.rmSync(marker, { force: true });
       } catch {}
       const ms = Number(process.hrtime.bigint() - t0) / 1e6;
       resolve({ status, stdout, stderr, ms });

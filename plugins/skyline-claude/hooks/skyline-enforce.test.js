@@ -5,8 +5,9 @@
 //   - every denial carries exact substitute (git diff / grep -rli / cat / Read / Write)
 //   - out-of-tree Write/Read pass through
 //   - "full guidance shown once per session" one-liner is GONE
-//   - ToolSearch select string on every denial
 //   - second denial still carries substitute (idempotent)
+// #87: the ToolSearch select string comes with the first denial of an agent
+//   context (session, or subagent inside it); later ones point back to it.
 // Keeps: daemon-down passthrough, sub-threshold silence.
 // Self-contained; cleans its marker files.
 
@@ -24,6 +25,11 @@ const UP_PORT = 18000 + (process.pid % 1000);
 function getReminderMarker(sess) {
   const key = String(sess).replace(/[^a-z0-9_-]/gi, "_");
   return path.join(os.tmpdir(), `skyline-enforce-reminder-${key}.marker`);
+}
+
+function getMenuMarker(sess) {
+  const key = String(sess).replace(/[^a-z0-9_-]/gi, "_");
+  return path.join(os.tmpdir(), `skyline-enforce-menu-${key}.marker`);
 }
 
 // legacy marker name from pre-#706 throttle — clean if present so old runs don't leak
@@ -66,12 +72,30 @@ const SESSIONS = [
   "sess-env-narrow-grep",
   "sess-env-down",
   "sess-lifecycle-redirect",
+  "sess-wscopy",
+  "sess-othergit",
+  "sess-scratch",
+  "sess-menu-golden",
+  "sess-menu-golden-php",
+  "sess-menu-modes",
+  "sess-menu-a",
+  "sess-menu-b",
+  "sess-menu-env",
+  "sess-menu-unwritable",
+  "sess-menu-passthrough",
+  "sess-hunt-a",
+  "sess-hunt-b",
+  // no session id at all: the hook falls back to its ppid, this process
+  String(process.pid),
 ];
 
 function cleanMarkers() {
   for (const s of SESSIONS) {
     try {
       fs.rmSync(getReminderMarker(s), { force: true });
+    } catch {}
+    try {
+      fs.rmSync(getMenuMarker(s), { force: true });
     } catch {}
     try {
       fs.rmSync(getLegacyMarker(s), { force: true });
@@ -173,6 +197,13 @@ function assertHasToolSearch(stderr) {
     /select:[^"]*mcp__skyline__read/,
     "bare-server spelling present"
   );
+}
+
+// #87: a later refusal points back to the menu and repeats none of it.
+function assertShortForm(stderr) {
+  assert.ok(stderr.includes(" (tool menu: see first refusal)"), "short pointer present; stderr was: " + stderr);
+  assert.ok(!stderr.includes("select:"), "no select string; stderr was: " + stderr);
+  assert.ok(!stderr.includes("Tools deferred?"), "no ToolSearch line; stderr was: " + stderr);
 }
 
 // --- retained #549 behaviors ----------------------------------------------
@@ -390,7 +421,7 @@ test("#706 Write inside tree => deny with create({path})", () => {
   assertNoDeadOneLiner(r.stderr);
 });
 
-test("#706 second denial still carries substitute (idempotent, no dead one-liner)", () => {
+test("#706 second denial still carries substitute (idempotent, no dead one-liner; #87 menu not repeated)", () => {
   const sess = "sess-idempotent";
   const cmd = { tool_input: { command: "grep -rli 'foo' . | head -5" } };
   const r1 = runHook("bash", { CLAUDE_SESSION_ID: sess }, cmd);
@@ -400,14 +431,14 @@ test("#706 second denial still carries substitute (idempotent, no dead one-liner
   assert.match(r1.stderr, /grep\(\{pattern:"foo"\}\)/);
   assert.match(r2.stderr, /grep\(\{pattern:"foo"\}\)/, "repeat still has substitute");
   assertHasToolSearch(r1.stderr);
-  assertHasToolSearch(r2.stderr);
+  assertShortForm(r2.stderr);
   assertNoDeadOneLiner(r1.stderr);
   assertNoDeadOneLiner(r2.stderr);
   // field #11: second may collapse long reminder, but substitute stays
   assert.ok(!r2.stderr.includes("full guidance shown once"), "no legacy one-liner");
 });
 
-test("#706 ToolSearch select string unconditional on read deny", () => {
+test("#706 ToolSearch select string on the first read deny", () => {
   const inside = path.join(__dirname, "skyline-enforce.js");
   const r = runHook(
     "read",
@@ -427,6 +458,136 @@ test("#706 ToolSearch select string unconditional on read deny", () => {
     /mcp__skyline__git/,
     "CORE menu includes git"
   );
+});
+
+// --- #87: the ToolSearch menu prints once per agent context ----------------
+
+const REPO = path.resolve(__dirname, "../../..");
+const HOOK_FILE = path.join(__dirname, "skyline-enforce.js");
+// Spelled out, not built: this is the text the first refusal must keep.
+const MENU =
+  "select:mcp__skyline__read,mcp__plugin_skyline-claude_skyline__read," +
+  "mcp__skyline__edit,mcp__plugin_skyline-claude_skyline__edit," +
+  "mcp__skyline__create,mcp__plugin_skyline-claude_skyline__create," +
+  "mcp__skyline__grep,mcp__plugin_skyline-claude_skyline__grep," +
+  "mcp__skyline__tree,mcp__plugin_skyline-claude_skyline__tree," +
+  "mcp__skyline__find,mcp__plugin_skyline-claude_skyline__find," +
+  "mcp__skyline__git,mcp__plugin_skyline-claude_skyline__git," +
+  "mcp__skyline__run,mcp__plugin_skyline-claude_skyline__run," +
+  "mcp__skyline__definition,mcp__plugin_skyline-claude_skyline__definition," +
+  "mcp__skyline__references,mcp__plugin_skyline-claude_skyline__references," +
+  "mcp__skyline__symbols,mcp__plugin_skyline-claude_skyline__symbols";
+const PHP_MENU = MENU + ",mcp__skyline__symbol_card,mcp__plugin_skyline-claude_skyline__symbol_card";
+
+// As Claude Code calls the hook: session_id on stdin, no CLAUDE_SESSION_ID.
+const NO_ENV_SESSION = { CLAUDE_SESSION_ID: undefined, CLAUDE_PROJECT_DIR: REPO };
+const readCall = (extra) => ({ cwd: REPO, tool_name: "Read", tool_input: { file_path: HOOK_FILE }, ...extra });
+const globCall = (extra) => ({ cwd: REPO, tool_name: "Glob", tool_input: { pattern: "**/*.js" }, ...extra });
+
+test("#87 first refusal: exact text with the full menu", () => {
+  const r = runHook("read", NO_ENV_SESSION, readCall({ session_id: "sess-menu-golden" }));
+  assert.equal(r.status, 2);
+  assert.equal(
+    r.stderr,
+    `Use read({path:"${HOOK_FILE}"}) instead of Read. Tools deferred? run ToolSearch("${MENU}") then retry.\n`
+  );
+});
+
+test("#87 PHP project: the symbol_card sentence comes with the menu and leaves with it", () => {
+  const php = markerDir("composer.json");
+  try {
+    const call = globCall({ cwd: php, session_id: "sess-menu-golden-php" });
+    const env = { ...NO_ENV_SESSION, SKYLINE_ACUITY_MCP_PHP: undefined };
+    const r1 = runHook("glob", env, call);
+    assert.equal(r1.status, 2);
+    assert.equal(
+      r1.stderr,
+      `Use find({glob:"**/*.js"}) instead of Glob. Tools deferred? run ToolSearch("${PHP_MENU}") then retry.` +
+        " PHP project: symbol_card answers symbol questions (declaration + callers + resolution) in one call.\n"
+    );
+    const r2 = runHook("glob", env, call);
+    assert.equal(r2.status, 2);
+    assert.equal(r2.stderr, 'Use find({glob:"**/*.js"}) instead of Glob. (tool menu: see first refusal)\n');
+  } finally {
+    cleanup(php);
+  }
+});
+
+test("#87 later refusals in the session, other modes: exact substitute plus the short pointer", () => {
+  const session_id = "sess-menu-modes";
+  assertHasToolSearch(runHook("read", NO_ENV_SESSION, readCall({ session_id })).stderr);
+  const glob = runHook("glob", NO_ENV_SESSION, globCall({ session_id }));
+  assert.equal(glob.status, 2);
+  assert.equal(glob.stderr, 'Use find({glob:"**/*.js"}) instead of Glob. (tool menu: see first refusal)\n');
+  const bash = runHook("bash", NO_ENV_SESSION, {
+    cwd: REPO,
+    session_id,
+    tool_name: "Bash",
+    tool_input: { command: "git diff | cat" },
+  });
+  assert.equal(bash.status, 2);
+  assert.equal(
+    bash.stderr,
+    'Use git({subcommand:"diff"}) instead of Bash `git diff | cat`. (tool menu: see first refusal)\n'
+  );
+});
+
+test("#87 another session_id under the same parent process gets the full menu", () => {
+  for (const session_id of ["sess-menu-a", "sess-menu-b"]) {
+    assertHasToolSearch(runHook("read", NO_ENV_SESSION, readCall({ session_id })).stderr);
+    assertShortForm(runHook("read", NO_ENV_SESSION, readCall({ session_id })).stderr);
+  }
+});
+
+test("#87 stdin session_id wins over CLAUDE_SESSION_ID", () => {
+  const env = { ...NO_ENV_SESSION, CLAUDE_SESSION_ID: "sess-menu-env" };
+  // sess-menu-a already burned its marker in the test above.
+  assertShortForm(runHook("read", env, readCall({ session_id: "sess-menu-a" })).stderr);
+  assertHasToolSearch(runHook("read", env, readCall()).stderr);
+  assertShortForm(runHook("read", env, readCall()).stderr);
+});
+
+test("#87 the marker cannot be created (no temp dir): every refusal prints the menu", () => {
+  const gone = path.join(os.tmpdir(), `enforce-no-such-dir-${process.pid}`);
+  const env = { ...NO_ENV_SESSION, TMPDIR: gone, TEMP: gone, TMP: gone };
+  for (let i = 0; i < 2; i++) {
+    const r = runHook("read", env, readCall({ session_id: "sess-menu-unwritable" }));
+    assert.equal(r.status, 2);
+    assertHasToolSearch(r.stderr);
+  }
+});
+
+test("#87 a passed-through call does not use up the menu", () => {
+  const session_id = "sess-menu-passthrough";
+  const down = runHook("read", { ...NO_ENV_SESSION, SKYLINE_DAEMON_PORT: "19999" }, readCall({ session_id }));
+  assert.equal(down.status, 0, "daemon down");
+  const outside = path.join(os.homedir(), ".claude", "memory", "foo.md");
+  const out = runHook("read", NO_ENV_SESSION, readCall({ session_id, tool_input: { file_path: outside } }));
+  assert.equal(out.status, 0, "out of tree");
+  const small = runHook("bash", NO_ENV_SESSION, { cwd: REPO, session_id, tool_input: { command: "ls -1" } });
+  assert.equal(small.status, 0, "sub-threshold");
+  const r = runHook("read", NO_ENV_SESSION, readCall({ session_id }));
+  assert.equal(r.status, 2);
+  assertHasToolSearch(r.stderr);
+});
+
+test("#87 the symbol-hunt reminder uses the same key and its own marker", () => {
+  for (const session_id of ["sess-hunt-a", "sess-hunt-b"]) {
+    const hunt = { cwd: REPO, session_id, tool_name: "Grep", tool_input: { pattern: "use App\\Models\\User" } };
+    assertHasToolSearch(runHook("read", NO_ENV_SESSION, readCall({ session_id })).stderr);
+    const r1 = runHook("grep", NO_ENV_SESSION, hunt);
+    assertShortForm(r1.stderr);
+    assert.match(r1.stderr, /Symbol hunt\?/, "the menu denial did not use up the reminder");
+    const r2 = runHook("grep", NO_ENV_SESSION, hunt);
+    assertShortForm(r2.stderr);
+    assert.match(r2.stderr, /reminder omitted/);
+  }
+});
+
+test("#87 no session id anywhere: the parent pid is the key", () => {
+  assertHasToolSearch(runHook("read", NO_ENV_SESSION, readCall()).stderr);
+  assert.ok(fs.existsSync(getMenuMarker(process.pid)), "marker named after the parent pid");
+  assertShortForm(runHook("read", NO_ENV_SESSION, readCall()).stderr);
 });
 
 // --- retained symbol-hunt steering ----------------------------------------

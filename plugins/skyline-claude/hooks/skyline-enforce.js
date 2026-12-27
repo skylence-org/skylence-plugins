@@ -5,10 +5,14 @@
 //   binary-skyline#549 — daemon-ready guard, bash size threshold
 //   binary-skyline#706 / field #9 — EVERY denial carries the exact substitute
 //     invocation (tool + mapped args), idempotently; no "shown once per session"
-//     one-liner. ToolSearch select string is unconditional. File ops outside the
+//     one-liner. File ops outside the
 //     indexed repo tree (e.g. Write under ~/.claude) pass through. Field #11
 //     plugin-side: long orient / symbol-hunt reminder collapses to one short
 //     line after first occurrence per session; the substitute line never drops.
+//   skylence-plugins#87: the ToolSearch menu (select string, PHP note, subagent
+//     note) prints on the first denial of an agent context (a session, or one
+//     subagent inside it); later denials end in a short pointer to it. Only an
+//     existing marker hides the menu, any other fs error prints it.
 //   skylence-plugins field case 2026-08-01 — SELF-ENV-INSPECTION pass-through:
 //     `env`/`printenv` reads the CALLING session's own environment; `run`
 //     executes as a child of the persistent skyline daemon (a detached
@@ -44,6 +48,7 @@ const {
   targetsNonCode,
   routeLang,
 } = require("./steering-detect");
+const { sessionFileBase } = require("./loop-report-path");
 
 const MODE = process.argv[2] || "";
 
@@ -135,24 +140,40 @@ function toolSearchLine(composer) {
   return `Tools deferred? run ToolSearch("${buildCore(composer)}") then retry.${php}`;
 }
 
-// --- session markers (field #11 plugin-side reminder collapse) -------------
-function getSessionKey() {
-  const id = process.env.CLAUDE_SESSION_ID;
-  return id ? String(id) : String(process.ppid);
+// --- once-per-agent-context markers (field #11 reminder, #87 menu) ---------
+// Key: stdin session_id (Claude Code sets no CLAUDE_SESSION_ID in the hook
+// env), then CLAUDE_SESSION_ID, then the parent pid. A subagent shares the
+// session_id but not the context, so its agent_id is part of the key; the "/"
+// makes sessionFileBase add a hash, so the pair never equals a plain id.
+function getSessionKey(input) {
+  const id =
+    sessionFileBase(input.session_id) ||
+    sessionFileBase(process.env.CLAUDE_SESSION_ID) ||
+    String(process.ppid);
+  return input.agent_id ? sessionFileBase(`${id}/${input.agent_id}`) : id;
 }
 
-function getReminderMarkerPath() {
-  const key = getSessionKey().replace(/[^a-z0-9_-]/gi, "_");
-  return path.join(os.tmpdir(), `skyline-enforce-reminder-${key}.marker`);
+function getMarkerPath(kind, input) {
+  return path.join(os.tmpdir(), `skyline-enforce-${kind}-${getSessionKey(input)}.marker`);
 }
 
 /** true on first fire this session (O_EXCL), false on repeats / fs error. */
-function isFirstReminder() {
+function isFirstReminder(input) {
   try {
-    fs.closeSync(fs.openSync(getReminderMarkerPath(), "wx"));
+    fs.closeSync(fs.openSync(getMarkerPath("reminder", input), "wx"));
     return true;
   } catch (_err) {
     return false;
+  }
+}
+
+/** true only when this agent context already got the menu; fs errors: false. */
+function menuAlreadyShown(input) {
+  try {
+    fs.closeSync(fs.openSync(getMarkerPath("menu", input), "wx"));
+    return false;
+  } catch (err) {
+    return err.code === "EEXIST";
   }
 }
 
@@ -1424,15 +1445,16 @@ async function main() {
 
   let outMsg = `Use ${substitute} instead of ${nativeLabel}.`;
 
-  // ToolSearch select string — unconditional (#706 acceptance b).
-  outMsg += " " + toolSearchLine(composer);
+  // ToolSearch menu: first denial of this agent context only (#87).
+  const menuShown = menuAlreadyShown(input);
+  outMsg += menuShown ? " (tool menu: see first refusal)" : " " + toolSearchLine(composer);
 
   // Field #11 plugin-side: long symbol-hunt / orient reminder only on first
   // occurrence. The marker burns only when a symbol-hunt denial actually
   // fires; any other denial leaves it untouched. Subsequent denials keep
-  // substitute + ToolSearch (never the dead one-liner).
+  // substitute + menu or its pointer (never the dead one-liner).
   if ((MODE === "grep" || MODE === "bash") && isSymHunt) {
-    if (isFirstReminder()) {
+    if (isFirstReminder(input)) {
       const steer =
         huntLang === "php"
           ? " Symbol hunt? symbol_card(path, line, symbol) answers declaration + true callers + resolution in one call; definition / references also work. Text grep over-counts comments/strings."
@@ -1443,9 +1465,9 @@ async function main() {
     }
   }
 
-  // A subagent that reaches the tools gets one more sentence; the
-  // main-session text stays byte-identical.
-  if (reach.subagent) outMsg += " Subagents with all tools load these via ToolSearch the same way.";
+  // A subagent that reaches the tools gets one more sentence with its menu;
+  // the main-session text stays byte-identical.
+  if (reach.subagent && !menuShown) outMsg += " Subagents with all tools load these via ToolSearch the same way.";
   process.stderr.write(outMsg + "\n");
   process.exit(2);
 }
