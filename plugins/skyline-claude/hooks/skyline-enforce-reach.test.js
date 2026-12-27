@@ -130,6 +130,10 @@ function runHook(mode, input) {
         SKYLINE_DAEMON_PORT: String(daemon.port),
         CLAUDE_SESSION_ID: session,
         CLAUDE_PROJECT_DIR: ROOT,
+        // The hook's once-markers go to TMP, removed after the run.
+        TMPDIR: TMP,
+        TEMP: TMP,
+        TMP,
       },
     });
     let stdout = "";
@@ -138,9 +142,6 @@ function runHook(mode, input) {
     child.stderr.on("data", (d) => (stderr += d));
     child.on("error", reject);
     child.on("close", (status) => {
-      try {
-        fs.rmSync(path.join(os.tmpdir(), `skyline-enforce-reminder-${session}.marker`), { force: true });
-      } catch {}
       resolve({ status, stdout, stderr });
     });
     child.stdin.end(JSON.stringify({ cwd: ROOT, ...input }));
@@ -339,6 +340,34 @@ test("a reachable subagent's deny adds the ToolSearch sentence; the main-session
   assertEnforced("general-purpose", gp);
   assert.ok(!main.stderr.includes(SENTENCE), "main deny unchanged");
   assert.equal(gp.stderr, main.stderr.replace(/\n$/, "") + SENTENCE + "\n");
+});
+
+// --- #87: a subagent has its own context, so it gets its own menu ------------
+
+test("#87: a subagent gets the full menu after the main session used its own; its second refusal is short", async () => {
+  const tp = transcript(LIVE);
+  const session_id = "i87-shared-session";
+  const SENTENCE = " Subagents with all tools load these via ToolSearch the same way.";
+  const SHORT = `Use read({path:"${README}"}) instead of Read. (tool menu: see first refusal)\n`;
+  const main = { session_id, transcript_path: tp };
+  assertEnforced("main, first", await call("Read", main));
+  assert.equal((await call("Read", main)).stderr, SHORT, "main, second");
+  for (const agent_id of ["a1", "a2"]) {
+    const gp = { ...sub("general-purpose", tp), session_id, agent_id };
+    const first = await call("Read", gp);
+    assertEnforced(`${agent_id}, first`, first);
+    assert.ok(first.stderr.endsWith(SENTENCE + "\n"), `${agent_id}, first: subagent sentence`);
+    const second = await call("Read", gp);
+    assert.equal(second.status, 2, `${agent_id}, second`);
+    assert.equal(second.stderr, SHORT, `${agent_id}, second`);
+  }
+});
+
+test("#87: a call allowed by the reach guard does not use up the menu", async () => {
+  const tp = transcript(LIVE);
+  const id = { session_id: "i87-reach-allowed", agent_id: "a1" };
+  assertAllowed("restricted", await call("Read", { ...sub("restricted-probe", tp), ...id }), /has no skyline tools/);
+  assertEnforced("general-purpose", await call("Read", { ...sub("general-purpose", tp), ...id }));
 });
 
 // --- #71: reach is judged against the LIVE skyline servers -------------------
