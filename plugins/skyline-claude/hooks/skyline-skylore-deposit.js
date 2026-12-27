@@ -31,8 +31,9 @@
  *  - one of this session's report files (FINAL, debug, review; paths from
  *    loop-report-path.js and stdin session_id) has a line starting
  *    `skylore:` (`skylore: nothing durable`, `skylore: marked 671`).
- * Both run BEFORE the once-marker is taken (after a read-only check that it
- * is not taken yet), so a session still blocks at most once. A block when one
+ * Both run after a read-only check that the once-marker is not taken yet. An
+ * answer takes the marker too (#83), so later Stops of an answered session
+ * skip the transcript read; a session still blocks at most once. A block when one
  * of this session's report files exists asks for the answer as a `skylore:`
  * line in the newest of them (append it, or include it in the FINAL / report
  * you write) and nothing or one line in chat. When none exists (1.5.38, M2: a
@@ -186,7 +187,10 @@ process.stdin.on("end", () => {
     // An already-fired session never pays for a transcript read.
     if (markerTaken()) process.exit(0);
     const answer = silentAnswer(input || {});
-    if (answer.answered) process.exit(0);
+    if (answer.answered) {
+      isFirstDeposit(); // #83: later Stops stop at markerTaken()
+      process.exit(0);
+    }
     if (answer.reason) reason = answer.reason;
   }
 
