@@ -78,16 +78,16 @@ function forkParents(lines, ownId) {
   return markerIds(lines, ownId).filter((id) => SAFE_ID.test(id) && id !== "." && id !== "..");
 }
 
-// Text of a regular file, or null: never follows a symlink, never opens a
-// FIFO or a directory, never blocks.
-function readRegularFile(p) {
+// Text of a regular file of at most maxBytes, or null: never follows a
+// symlink, never opens a FIFO or a directory, never blocks.
+function readRegularFile(p, maxBytes = MAX_PARENT_BYTES) {
   let fd;
   try {
     const st = fs.lstatSync(p);
-    if (!st.isFile() || st.size === 0 || st.size > MAX_PARENT_BYTES) return null;
+    if (!st.isFile() || st.size === 0 || st.size > maxBytes) return null;
     fd = fs.openSync(p, REPORT_OPEN_FLAGS);
     const fst = fs.fstatSync(fd);
-    if (!fst.isFile() || fst.size > MAX_PARENT_BYTES) return null;
+    if (!fst.isFile() || fst.size > maxBytes) return null;
     const buf = Buffer.alloc(fst.size);
     let n = 0;
     while (n < buf.length) {
@@ -179,4 +179,4 @@ function ownStart(lines, transcriptPath) {
   return scopeOf(lines, transcriptPath).start;
 }
 
-module.exports = { ownStart, scopeOf, forkParents };
+module.exports = { ownStart, scopeOf, forkParents, readRegularFile };
