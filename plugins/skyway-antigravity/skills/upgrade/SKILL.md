@@ -12,3 +12,5 @@ Run these commands in order using the shell (Antigravity `run_command`):
    - `agy plugin install skyway-antigravity`
 
 Then tell the user to restart their Antigravity session to load the updated plugin.
+
+After the restart, HTTP 401 / `SKY-AUTH-001` means the daemon asks for its token. Fix: `agy mcp add --type http -H "Authorization: Bearer $(skyway auth token show)" skyway http://127.0.0.1:3090/mcp` (then restart Antigravity). Never print the token.

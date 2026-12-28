@@ -7,6 +7,8 @@ skyway = workflow-orchestration daemon on 127.0.0.1:3090. MCP server `skyway`; a
 
 PRECHECK: a failing `skylence_*` call usually means the daemon is down, not a missing run. Verify `skyway daemon status`; start with `skyway serve` (or `skyway service install`). Never substitute native tools for a down daemon — wait and retry.
 
+TOKEN: HTTP 401 / `SKY-AUTH-001` means the daemon asks for its token. Fix: `export SKYWAY_DAEMON_TOKEN="$(skyway auth token show)"` (in the shell profile, then start Grok from a new shell). Never print the token.
+
 DISCOVER
 - skylence_list_workflows — available `.sky` workflows
 - skylence_list_runs — recent runs; skylence_search_runs — filter by workflow/status

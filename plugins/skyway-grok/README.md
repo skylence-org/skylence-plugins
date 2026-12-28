@@ -4,7 +4,7 @@ Grok port of the Skylence skyway workflow plugin.
 
 Wires the skyway HTTP MCP daemon (port 3090) into Grok for workflow inspection, control, linting, cost estimation, and approval flows. Purely additive — no native tool shadowing (matches skyway-claude).
 
-Sibling of `skyway-claude` (v1.1.3).
+Sibling of `skyway-claude` (v1.1.4).
 
 ## What it ships
 
@@ -22,6 +22,19 @@ Sibling of `skyway-claude` (v1.1.3).
 | status skill | **ported** (as skill; Claude uses a command) |
 | upgrade.sh (binary update + daemon restart) | **ported** |
 | update-plugin skill | **ported** |
+
+## Daemon token
+
+A skyway daemon that asks for a token answers HTTP 401 (`SKY-AUTH-001`) until
+Grok sends it. Grok cannot run a command for a header, so this plugin sends the
+`SKYWAY_DAEMON_TOKEN` environment variable. Put this line in your shell profile,
+then start Grok from a new shell:
+
+```bash
+export SKYWAY_DAEMON_TOKEN="$(skyway auth token show)"
+```
+
+After the token changes, open a new shell and restart Grok.
 
 ## Install
 

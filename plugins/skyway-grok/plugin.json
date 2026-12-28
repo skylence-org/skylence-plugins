@@ -1,6 +1,6 @@
 {
   "name": "skyway-grok",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Wires the skyway workflow-orchestration MCP daemon (port 3090) into Grok. Run/step inspection, job control, lint, cost estimation, approval tools. Purely additive. Includes skyway-status, update-plugin, upgrade, operate, uninstall.",
   "author": {
     "name": "Skylence",
