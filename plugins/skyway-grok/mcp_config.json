@@ -6,6 +6,10 @@
       "headers": {
         "Authorization": "Bearer ${SKYWAY_DAEMON_TOKEN:-}"
       }
+    },
+    "skylence": {
+      "type": "http",
+      "url": "https://mcp.skylence.be/mcp"
     }
   }
 }

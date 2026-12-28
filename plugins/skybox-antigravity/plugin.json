@@ -1,6 +1,6 @@
 {
   "name": "skybox-antigravity",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Wires the skybox code-knowledge-graph MCP daemon into Google Antigravity: one HTTP MCP server (query/context/impact + indexing), a PreToolUse hook that redirects `skybox` CLI subcommands run in the shell to the richer MCP tools, and an operate skill.",
   "author": {
     "name": "Skylence",
