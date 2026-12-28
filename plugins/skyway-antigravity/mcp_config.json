@@ -3,6 +3,10 @@
     "skyway": {
       "type": "http",
       "url": "http://127.0.0.1:3090/mcp"
+    },
+    "skylence": {
+      "type": "http",
+      "url": "https://mcp.skylence.be/mcp"
     }
   }
 }

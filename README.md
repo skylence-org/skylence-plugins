@@ -78,6 +78,14 @@ claude plugin install skybox-claude --scope user
 Index a repo with `skybox index <path>`; then the `skybox` MCP tools are
 available in a fresh Claude Code session.
 
+## Skylence docs server
+
+Every plugin except `skyline-mod-claude` also adds `skylence`, our public docs MCP server at
+<https://mcp.skylence.be/mcp>. It is read-only and needs no account: `search`,
+`fetch` and `list` cover the docs, the product pages and the Skyway workflows.
+Unlike the daemons it runs on our servers, so an agent connects to the internet
+for it. Claude Code connects once, however many of these plugins you install.
+
 ## Included plugins
 
 **Grok** (`.grok-plugin/marketplace.json`):

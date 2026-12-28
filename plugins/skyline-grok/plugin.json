@@ -1,6 +1,6 @@
 {
   "name": "skyline-grok",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "description": "Wires the skyline MCP daemon into Grok: HTTP MCP server (port 7333) + PreToolUse enforcement that steers native Grok tools (read_file, search_replace, grep, list_dir, run_terminal_command) to skyline MCP tools with exact substitutes when the daemon is reachable (fail-open when not), plus a once-per-session Stop skylore deposit prompt.",
   "author": {
     "name": "Skylence",

@@ -1,6 +1,6 @@
 {
   "name": "skyline-codex",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "Wires the skyline MCP daemon into Codex: one HTTP MCP server and a SessionStart hook that steers sessions toward skyline-first tooling.",
   "author": {
     "name": "Skylence",

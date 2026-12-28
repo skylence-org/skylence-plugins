@@ -1,6 +1,6 @@
 {
   "name": "skybox-codex",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Wires the skybox code-knowledge-graph MCP daemon into Codex: one HTTP MCP server (query/context/impact + indexing), a PreToolUse hook that redirects `skybox` CLI subcommands to the richer MCP tools, and an operate skill.",
   "author": {
     "name": "Skylence",
