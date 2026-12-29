@@ -247,7 +247,7 @@ function fakeSkyriftBin() {
   return d;
 }
 
-test("a .skyrift-workspace marker gives the land-with-promote orientation", () => {
+test("a .skyrift-workspace marker gives the workspace orientation", () => {
   const ws = skyriftWorkspaceDir();
   try {
     const res = run({ cwd: ws }, { CLAUDE_PROJECT_DIR: ws });
@@ -256,6 +256,19 @@ test("a .skyrift-workspace marker gives the land-with-promote orientation", () =
       .additionalContext;
     assert.ok(ctx.includes(SKYRIFT_WS_LINE), "workspace orientation present");
     assert.ok(ctx.includes(SKYRIFT_PROMOTE), "promote guidance present");
+    // A PR lane pushes its branch; only work with no PR is promoted.
+    for (const s of [
+      "With a PR: push your own branch and open or update the PR",
+      "never `skyrift promote`, never push or merge `main`",
+      "No PR: land committed work with `skyrift promote <path>`",
+      "disposable clone",
+      "detached HEAD",
+      "`skyrift gc`/`discard`",
+      "`.skyrift-hold` marker pins it",
+    ]) {
+      assert.ok(ctx.includes(s), "workspace fact says: " + s);
+    }
+    assert.ok(!ctx.includes("not by pushing from here"), "no blanket push ban");
     assert.ok(
       !ctx.includes(SKYRIFT_FANOUT_LINE),
       "fan-out hint suppressed inside a workspace"
@@ -662,7 +675,10 @@ function hookBefore83(t) {
   for (const f of ["skyline-primer.js", "loop-report-path.js"]) {
     const res = spawnSync("git", ["show", `80f736e:plugins/skyline-claude/hooks/${f}`], { cwd: __dirname, encoding: "utf8" });
     if (res.status !== 0 || !res.stdout) return null;
-    fs.writeFileSync(path.join(d, f), res.stdout);
+    // The workspace fact was reworded since; compare everything else byte for byte.
+    const fact = /const SKYRIFT_WORKSPACE_FACT =\n.*\n/;
+    const body = f === "skyline-primer.js" ? res.stdout.replace(fact, () => fs.readFileSync(HOOK, "utf8").match(fact)[0]) : res.stdout;
+    fs.writeFileSync(path.join(d, f), body);
   }
   return path.join(d, "skyline-primer.js");
 }

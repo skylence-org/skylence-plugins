@@ -581,7 +581,10 @@ test("differential: daemon answering, probe on -> stdout equals the 1.5.39 prime
       t.skip(`base commit ${PRE_PROBE_SHA.slice(0, 7)} not in the object store`);
       return;
     }
-    fs.writeFileSync(path.join(dir, f), res.stdout);
+    // The workspace fact was reworded since; compare everything else byte for byte.
+    const fact = /const SKYRIFT_WORKSPACE_FACT =\n.*\n/;
+    const now = () => fs.readFileSync(path.join(__dirname, f), "utf8").match(fact)[0];
+    fs.writeFileSync(path.join(dir, f), f === "skyline-primer.js" ? res.stdout.replace(fact, now) : res.stdout);
   }
   const oldHook = path.join(dir, "skyline-primer.js");
   const box = sandbox(t);
