@@ -247,7 +247,7 @@ function fakeSkyriftBin() {
   return d;
 }
 
-test("a .skyrift-workspace marker gives the land-with-promote orientation", () => {
+test("a .skyrift-workspace marker gives the PR rule, and promote for local work only", () => {
   const ws = skyriftWorkspaceDir();
   try {
     const res = run({ cwd: ws }, { CLAUDE_PROJECT_DIR: ws });
@@ -256,6 +256,13 @@ test("a .skyrift-workspace marker gives the land-with-promote orientation", () =
       .additionalContext;
     assert.ok(ctx.includes(SKYRIFT_WS_LINE), "workspace orientation present");
     assert.ok(ctx.includes(SKYRIFT_PROMOTE), "promote guidance present");
+    // binary-skyline#1143: promote moves and pushes the source's main, so work
+    // with a pull request must push its own branch instead.
+    const pr = ctx.indexOf("Work with a pull request: push your own branch, NEVER");
+    const local = ctx.indexOf("Local work without a pull request: land it with");
+    assert.ok(pr !== -1 && local > pr, "the PR rule comes before promote");
+    assert.ok(ctx.includes("NEVER push or merge `main`"), "main stays untouched");
+    assert.ok(!ctx.includes("not by pushing"), "pushing a branch is not forbidden");
     assert.ok(
       !ctx.includes(SKYRIFT_FANOUT_LINE),
       "fan-out hint suppressed inside a workspace"
@@ -656,13 +663,17 @@ test("M3: SessionStart prunes other sessions' old headered debug/review/stub rep
 // --- #83: skyrift found on PATH without a spawn, and a shorter compact primer --
 
 // The primer and its helper as they were before #83 (origin/main 80f736e).
+// Only the workspace fact is today's: its text changed on purpose after #83.
+const WORKSPACE_FACT = /const SKYRIFT_WORKSPACE_FACT =\n.*\n/;
 function hookBefore83(t) {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), "primer-before83-"));
   t.after(() => cleanup(d));
   for (const f of ["skyline-primer.js", "loop-report-path.js"]) {
     const res = spawnSync("git", ["show", `80f736e:plugins/skyline-claude/hooks/${f}`], { cwd: __dirname, encoding: "utf8" });
     if (res.status !== 0 || !res.stdout) return null;
-    fs.writeFileSync(path.join(d, f), res.stdout);
+    const now = fs.readFileSync(path.join(__dirname, f), "utf8").match(WORKSPACE_FACT);
+    assert.equal(WORKSPACE_FACT.test(res.stdout), now !== null, "both primers have the workspace fact");
+    fs.writeFileSync(path.join(d, f), now ? res.stdout.replace(WORKSPACE_FACT, () => now[0]) : res.stdout);
   }
   return path.join(d, "skyline-primer.js");
 }
