@@ -85,7 +85,7 @@ function hasGitAncestor(dir) {
   }
 }
 
-// skyrift: land-with-promote orientation vs. a fan-out hint. Walk up for the
+// skyrift: how to land work from a workspace vs. a fan-out hint. Walk up for the
 // .skyrift-workspace marker (mirrors hasGitAncestor's ancestor walk).
 function inSkyriftWorkspace(dir) {
   if (!dir) return false;
@@ -159,10 +159,11 @@ const GITLESS_FACT =
   "No git in this workspace: pint --dirty is a no-op, acuity semantic freshness will read unverified (vendor leg: binary-skyline#719), and there are no commit checkpoints.";
 
 // skyrift (a): inside a .skyrift-workspace, work is on a disposable detached
-// clone; land it with promote, never push, and it is reapable. The one fact
+// clone, and reapable. With a pull request it pushes its own branch: promote
+// moves the main of the source (binary-skyline#1143). The one fact
 // that silently misdirects or loses work when missed.
 const SKYRIFT_WORKSPACE_FACT =
-  "You are in a skyrift copy-on-write workspace: a disposable clone of its source on a detached HEAD. Land committed work with `skyrift promote <path> [--push <remote>]`, not by pushing from here. The workspace is reapable (`skyrift gc`/`discard` may remove it), so keep nothing here you cannot regenerate or promote; a `.skyrift-hold` marker pins it against reaping.";
+  "You are in a skyrift copy-on-write workspace: a disposable clone of its source on a detached HEAD. Work with a pull request: push your own branch, NEVER `skyrift promote`, NEVER push or merge `main`. Local work without a pull request: land it with `skyrift promote <path> [--push <remote>]`. The workspace is reapable (`skyrift gc`/`discard` may remove it), so keep nothing here you cannot regenerate, push or promote; a `.skyrift-hold` marker pins it against reaping.";
 
 // skyrift (b): in a git source that is NOT a workspace, when skyrift exists,
 // prefer a CoW workspace to a full clone for isolated parallel work.
@@ -540,7 +541,7 @@ process.stdin.on("end", () => {
   if (gitless) {
     parts.push(GITLESS_FACT);
   }
-  // skyrift: inside a workspace, the land-with-promote orientation; otherwise,
+  // skyrift: inside a workspace, how to land the work; otherwise,
   // in a git source where skyrift is installed, a fan-out hint. Exclusive.
   if (inSkyriftWorkspace(projectDir)) {
     parts.push(SKYRIFT_WORKSPACE_FACT);
